@@ -208,7 +208,12 @@
     $('#login').hidden = true; $('#app').hidden = false;
     $('#userMail').textContent = session.user.email;
     $('#demoBadge').hidden = !DB.demo;
-    await AB.init(); renderSide();
+    /* Ablage-Ordner prüfen, aber den Start nie blockieren (z. B. wenn Google Drive hängt).
+       Nach spätestens 2 Sekunden werden die Daten geladen; die Ablage meldet sich nach, sobald sie bereit ist. */
+    const ablageBereit = AB.init().catch(e => console.warn('Ablage', e));
+    await Promise.race([ablageBereit, new Promise(r => setTimeout(r, 2000))]);
+    renderSide();
+    ablageBereit.then(() => renderSide());
     await guard(laden);
     go(S.view);
     linkPruefen();
