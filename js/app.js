@@ -119,7 +119,7 @@
       }
     } catch (e) { console.warn('Ablage', e); }
     syncLaeuft = false; renderSide();
-    if (S.view === 'einstellungen') { const a = $('#ablagePanels'); if (a) a.innerHTML = ablagePanels(); }
+    if (S.view === 'e_ablage') { const a = $('#ablagePanels'); if (a) a.innerHTML = ablagePanels(); }
     if (syncNochmal) { syncNochmal = false; ablageSync(); }
   }
   /* ---------- Belege-Ordner: neue Dateien finden ---------- */
@@ -137,7 +137,7 @@
     } catch (e) { console.warn('Belege', e); S.belegInfo = { zeit: new Date().toISOString(), gesamt: 0, neu: 0, fehler: e.name || e.message }; }
     scanLaeuft = false; belegZaehler();
     if (S.view === 'ausgaben' && !dlg.open) viewAusgaben();
-    if (S.view === 'einstellungen') { const a = $('#ablagePanels'); if (a) a.innerHTML = ablagePanels(); }
+    if (S.view === 'e_ablage') { const a = $('#ablagePanels'); if (a) a.innerHTML = ablagePanels(); }
     if (S.view === 'finanzen' && !dlg.open) { const k = $('#belegHinweis'); if (k) k.innerHTML = belegHinweis(); }
   }
   function belegZaehler() {
@@ -170,7 +170,7 @@
     const pause = [P, B, AB.belege].some(x => x.state === 'needs-permission');
     box.className = 'ablage' + (warn ? ' warn' : '');
     box.innerHTML = zeilen.join('') + (pause ? `<button class="btn small primary" data-ab="freigeben">Ordner freigeben</button>`
-      : warn && AB.supported ? `<button class="btn small" data-go-settings>Einrichten</button>` : '');
+      : warn && AB.supported ? `<button class="btn small" data-go-settings="e_ablage">Einrichten</button>` : '');
   }
   async function ablageAktion(a) {
     const [was, ziel] = a.split(':');
@@ -188,7 +188,7 @@
   }
   document.addEventListener('click', e => {
     const b = e.target.closest('[data-ab]'); if (b) ablageAktion(b.dataset.ab);
-    if (e.target.closest('[data-go-settings]')) go('einstellungen');
+    { const gs = e.target.closest('[data-go-settings]'); if (gs) { e.preventDefault(); go(gs.dataset.goSettings || 'e_firma'); } }
   });
   function ordnerPanel(st, ziel, beispiel, leerText, aktivText) {
     const n = esc(st.name);
@@ -280,15 +280,27 @@
   $('#logout').onclick = () => DB.logout();
 
   /* ---------- Navigation ---------- */
-  $('#nav').onclick = e => { const b = e.target.closest('button[data-view]'); if (b) go(b.dataset.view); };
+  $('#nav').onclick = e => {
+    const t = e.target.closest('[data-ordner-toggle]'); if (t) { const o = t.closest('.nav-ordner'); return ordnerSetzen(t.dataset.ordnerToggle, !o.classList.contains('offen')); }
+    const b = e.target.closest('button[data-view]'); if (b) go(b.dataset.view);
+  };
+  /* Ordner in der Navigation: auf/zu, wird pro Browser gemerkt */
+  function ordnerSetzen(key, offen, still) {
+    const o = $(`#nav .nav-ordner[data-ordner="${key}"]`); if (!o) return;
+    o.classList.toggle('offen', offen); o.querySelector('.nav-kopf').setAttribute('aria-expanded', offen);
+    if (!still) try { localStorage.setItem('mw-nav-' + key, offen ? '1' : '0'); } catch (e) { }
+  }
+  $$('#nav .nav-ordner').forEach(o => { let w = null; try { w = localStorage.getItem('mw-nav-' + o.dataset.ordner); } catch (e) { } ordnerSetzen(o.dataset.ordner, w === '1', true); });
   function go(v) {
     menuZu();
     S.view = v;
-    $$('#nav button').forEach(b => { if (b.dataset.view === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+    if (v === 'einstellungen') v = S.view = 'e_firma';
+    $$('#nav button[data-view]').forEach(b => { if (b.dataset.view === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+    const aktivOrdner = $(`#nav [data-view="${v}"]`)?.closest('.nav-ordner'); if (aktivOrdner) ordnerSetzen(aktivOrdner.dataset.ordner, true, true);
     const ue = S.rechnungen.filter(r => status(r) === 'ueberfaellig').length;
     const c = $('#navOverdue'); c.hidden = !ue; c.textContent = ue;
     $('#main').onclick = null; $('#main').oninput = null; $('#main').onchange = null;
-    ({ start: viewStart, finanzen: viewFinanzen, leads: viewLeads, rechnungen: viewRechnungen, neu: viewNeu, kunden: viewKunden, leistungen: viewLeistungen, ausgaben: viewAusgaben, bank: viewBank, einstellungen: viewFirma })[v]();
+    ({ start: viewStart, finanzen: viewFinanzen, leads: viewLeads, rechnungen: viewRechnungen, neu: viewNeu, kunden: viewKunden, leistungen: viewLeistungen, ausgaben: viewAusgaben, bank: viewBank, einstellungen: viewFirma, e_firma: viewFirma, e_fix: viewFirma, e_team: viewFirma, e_bank: viewFirma, e_ablage: viewFirma, e_darst: viewFirma })[v]();
     $('#main').focus({ preventScroll: true }); window.scrollTo(0, 0);
   }
 
@@ -552,7 +564,7 @@
           <div class="chart-head"><h2>Fixkosten</h2><span class="muted">${eur(fix)}</span></div>
           ${fl.length ? `<div class="mini-list">${(S.ui.fAlle ? fl : fl.slice(0, 3)).map(f => `<div class="nodate"><span class="t">${esc(f.anbieter)}<small>${esc(f.kategorie)} · ${eur(f.betrag)} ${{ monatlich: 'monatlich', quartalsweise: 'pro Quartal', 'jährlich': 'jährlich' }[f.intervall] || ''}</small></span><b>${eur(f.anteil)}</b></div>`).join('')}</div>
             ${fl.length > 3 ? `<button class="btn link small more" data-toggle="fAlle">${S.ui.fAlle ? 'Weniger anzeigen' : `Alle ${fl.length} anzeigen`}</button>` : ''}` : '<p class="empty small">Keine Fixkosten hinterlegt.</p>'}
-          <button class="btn small" data-go-settings style="margin-top:12px">Fixkosten bearbeiten</button>
+          <button class="btn small" data-go-settings="e_fix" style="margin-top:12px">Fixkosten bearbeiten</button>
         </div>
         <div class="panel mini">
           <div class="chart-head"><h2>Variable Ausgaben</h2><span class="muted">${eur(variabel)}</span></div>
@@ -878,17 +890,19 @@
 
   /* ---------- Firmendaten ---------- */
   function viewFirma() {
-    const f = S.firma;
+    const f = S.firma, teil = String(S.view).startsWith('e_') ? S.view : 'e_firma';
     const i = (n, l, cls = '', t = 'text') => `<label class="f ${cls}">${l}<input name="${n}" type="${t}" value="${esc(f[n])}"></label>`;
-    $('#main').innerHTML = `
-      <div class="head"><div><h1>Einstellungen</h1><p class="sub">Firmendaten erscheinen auf neuen Rechnungen. Bestehende Rechnungen bleiben unverändert.</p></div></div>
-      <div class="stack">
-        <div class="stack" id="ablagePanels">${ablagePanels()}</div>
-        <div class="panel"><h2>Darstellung</h2><div class="btn-row">${themeButtons()}</div></div>
-        <div class="panel" id="fixPanel">${fixPanel()}</div>
-        <div class="panel" id="bankPanel">${bankPanel()}</div>
-        <div class="panel" id="teamPanel">${teamPanel()}</div>
-        <form id="ff" class="stack">
+    const TITEL = { e_firma: ['Firma & Steuer', 'Firmendaten erscheinen auf neuen Rechnungen. Bestehende Rechnungen bleiben unverändert.'],
+      e_fix: ['Fixkosten & Abos', 'Laufende Kosten, die jeden Monat gedeckt sein müssen.'], e_team: ['Team & Kapazität', 'Verfügbare Stunden und Ziel-Stundensatz.'],
+      e_bank: ['Bankverbindung', 'Geschäftskonto verbinden, Umsätze werden automatisch abgeglichen.'], e_ablage: ['Ablage & Sicherung', 'PDF-Ablage, Belege-Ordner und Datensicherung in Google Drive.'],
+      e_darst: ['Darstellung', 'Hell oder dunkel.'] };
+    const inhalt = {
+      e_ablage: `<div class="stack" id="ablagePanels">${ablagePanels()}</div>`,
+      e_darst: `<div class="panel"><h2>Darstellung</h2><div class="btn-row">${themeButtons()}</div></div>`,
+      e_fix: `<div class="panel" id="fixPanel">${fixPanel()}</div>`,
+      e_bank: `<div class="panel" id="bankPanel">${bankPanel()}</div>`,
+      e_team: `<div class="panel" id="teamPanel">${teamPanel()}</div>`,
+      e_firma: `<form id="ff" class="stack">
           <div class="panel"><h2>Firma</h2><div class="grid2">
             ${i('name', 'Firmenname')}${i('marke', 'Marke')}${i('inhaber', 'Inhaber (Grußzeile)', 'span2')}
             ${i('strasse', 'Straße', 'span2')}${i('plz', 'PLZ')}${i('ort', 'Ort')}
@@ -902,9 +916,11 @@
             ${i('bank', 'Bank')}${i('kontoinhaber', 'Kontoinhaber')}${i('iban', 'IBAN')}${i('bic', 'BIC')}
             ${i('zahlungsziel_tage', 'Zahlungsziel in Tagen', '', 'number')}${i('mahnfrist_tage', 'Frist bei Zahlungserinnerung in Tagen', '', 'number')}</div></div>
           <div class="btn-row end"><button class="btn primary">Firmendaten speichern</button></div>
-        </form>
-      </div>`;
-    $('#csvAll').onclick = () => csvExport(S.rechnungen);
+        </form>` };
+    $('#main').innerHTML = `
+      <div class="head"><div><h1>${TITEL[teil][0]}</h1><p class="sub">${TITEL[teil][1]}</p></div></div>
+      <div class="stack">${inhalt[teil]}</div>`;
+    { const c = $('#csvAll'); if (c) c.onclick = () => csvExport(S.rechnungen); }
     $('#main').onclick = async e => {
       if (e.target.closest('#fxNeu')) return fixDlg(null);
       const ed = e.target.closest('[data-fx-e]'), del = e.target.closest('[data-fx-d]');
@@ -915,7 +931,7 @@
         await guard(async () => { await DB.deleteFixkosten(f.id); S.fixkosten = await DB.listFixkosten(); $('#fixPanel').innerHTML = fixPanel(); ablageSyncSpaeter(); }, 'Posten gelöscht');
       }
     };
-    $('#ff').onsubmit = async e => {
+    if ($('#ff')) $('#ff').onsubmit = async e => {
       e.preventDefault(); const fd = new FormData(e.target), o = {};
       for (const [k, v] of fd.entries()) o[k] = String(v).trim();
       o.kleinunternehmer = fd.has('kleinunternehmer');
@@ -940,7 +956,7 @@
       <div class="head"><div><h1>Ausgaben</h1><p class="sub">Alles, was nicht regelmäßig anfällt: Einkäufe, Essen, Fahrten, Werbung. Fixkosten stehen unter Einstellungen.</p></div>
         <div class="btn-row"><button class="btn" id="aCsv">CSV für EÜR</button><button class="btn primary" data-aus-neu>Neue Ausgabe</button></div></div>
       ${belegHinweis() || (AB.belege.state === 'on' ? `<p class="hint">${belegStand()} <button class="btn link small" data-beleg-suchen>Jetzt durchsuchen</button></p>` : '')}
-      ${AB.supported && AB.belege.state !== 'on' ? `<p class="hint">Tipp: Unter <a href="#" data-go-settings>Einstellungen</a> den Belege-Ordner in Drive verbinden. Dann erkennt die App neue Belege automatisch.</p>` : ''}
+      ${AB.supported && AB.belege.state !== 'on' ? `<p class="hint">Tipp: Unter <a href="#" data-go-settings="e_ablage">Einstellungen</a> den Belege-Ordner in Drive verbinden. Dann erkennt die App neue Belege automatisch.</p>` : ''}
       <div class="toolbar"><select id="aJahr">${opt('alle', 'Alle Jahre', fj)}${jahre.map(j => opt(j, j, fj)).join('')}</select></div>
       ${Object.keys(proKat).length ? `<div class="chips"><button class="chip" data-kat="alle" aria-pressed="${fk === 'alle'}">Alle · ${eur(Object.values(proKat).reduce((a, b) => a + b, 0))}</button>${Object.entries(proKat).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<button class="chip" data-kat="${esc(k)}" aria-pressed="${k === fk}">${esc(k)} · ${eur(v)}</button>`).join('')}</div>` : ''}
       ${list.length ? `<div class="table-wrap"><table class="list"><thead><tr><th>Datum</th><th>Wofür</th><th>Kategorie</th><th>Beleg</th><th class="num">Betrag</th><th></th></tr></thead><tbody>
@@ -955,7 +971,6 @@
       download('Mediawo_Ausgaben_' + today() + '.csv', new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     };
     $('#main').onclick = async e => {
-      if (e.target.closest('[data-go-settings]')) { e.preventDefault(); return; }
       const k = e.target.closest('[data-kat]'); if (k) { S.filter.ausKat = k.dataset.kat; return viewAusgaben(); }
       if (e.target.closest('[data-aus-neu]')) return ausgabeDlg(null, viewAusgaben);
       const ed = e.target.closest('[data-aus-e]'); if (ed) return ausgabeDlg(S.ausgaben.find(x => x.id === ed.dataset.ausE), viewAusgaben);
@@ -1252,7 +1267,7 @@
     const k = aktiveKonten();
     if (!S.bankOk || !k.length) {
       $('#main').innerHTML = `<div class="head"><div><h1>Bank</h1><p class="sub">Kontostand und Umsätze des Geschäftskontos, automatisch abgeglichen.</p></div></div>
-        <div class="table-wrap"><p class="empty">${S.bankOk ? 'Noch kein Konto verbunden.' : 'Die Bankanbindung ist noch nicht eingerichtet (04_belege_bank.sql und Edge Function).'}<br><br><button class="btn primary" data-go-settings>Unter Einstellungen verbinden</button></p></div>`;
+        <div class="table-wrap"><p class="empty">${S.bankOk ? 'Noch kein Konto verbunden.' : 'Die Bankanbindung ist noch nicht eingerichtet (04_belege_bank.sql und Edge Function).'}<br><br><button class="btn primary" data-go-settings="e_bank">Unter Einstellungen verbinden</button></p></div>`;
       return;
     }
     const f = S.filter.bank || 'offen', j = S.filter.bankJahr || today().slice(0, 4);
@@ -1394,7 +1409,7 @@
       <div class="btn-row"><button class="btn" data-bank-abruf>Jetzt aktualisieren</button><button class="btn" data-bank-verbinden>Freigabe erneuern</button><button class="btn danger" data-bank-trennen>Trennen</button></div>`;
   }
   document.addEventListener('click', async e => {
-    if (S.view !== 'einstellungen' && S.view !== 'bank') return;
+    if (!String(S.view).startsWith('e_') && S.view !== 'bank') return;
     if (e.target.closest('#bankPanel [data-bank-verbinden]')) bankVerbindenDlg();
     if (e.target.closest('#bankPanel [data-bank-abruf]')) { await bankAbruf(true); const p = $('#bankPanel'); if (p) p.innerHTML = bankPanel(); }
     if (e.target.closest('#bankPanel [data-bank-trennen]')) {
