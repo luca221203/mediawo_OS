@@ -84,7 +84,48 @@
         const q = a.id ? sb.from('ausgaben').update(a).eq('id', a.id) : sb.from('ausgaben').insert(a);
         const { data, error } = await q.select().single(); fail(error); return data;
       },
-      async deleteAusgabe(id) { const { error } = await sb.from('ausgaben').delete().eq('id', id); fail(error); }
+      async deleteAusgabe(id) { const { error } = await sb.from('ausgaben').delete().eq('id', id); fail(error); },
+      /* Belege im Supabase-Speicher (Bucket „belege“, privat) */
+      async uploadBeleg(pfad, file) {
+        const { error } = await sb.storage.from('belege').upload(pfad, file, { contentType: file.type || 'application/octet-stream', upsert: false }); fail(error); return pfad;
+      },
+      async belegLink(pfad) { const { data, error } = await sb.storage.from('belege').createSignedUrl(pfad, 600); fail(error); return data.signedUrl; },
+      async belegDatei(pfad) { const { data, error } = await sb.storage.from('belege').download(pfad); fail(error); return data; },
+      /* Bank (Edge Function „bank“ + Tabellen aus 04_belege_bank.sql) */
+      async bank(aktion, daten) {
+        const { data, error } = await sb.functions.invoke('bank', { body: { aktion, ...(daten || {}) } });
+        if (error) {
+          let msg = error.message;
+          try { const j = await error.context.json(); msg = j.fehler || j.message || msg; } catch (e) { }
+          if (/Failed to send|not found|404/i.test(msg)) msg = 'Die Bank-Funktion ist in Supabase noch nicht eingerichtet.';
+          throw new Error(msg);
+        }
+        if (data && data.fehler) throw new Error(data.fehler);
+        return data;
+      },
+      async listBankKonten() { const { data, error } = await sb.from('bank_konten').select('*').order('created_at'); fail(error); return data; },
+      async listBankUmsaetze() {
+        const { data, error } = await sb.from('bank_umsaetze').select('id, iban, extern_id, buchungsdatum, wertstellung, betrag, waehrung, gegenpartei, gegen_iban, zweck, zuordnung, rechnung_id, zahlung_id, ausgabe_id, fixkosten_id, notiz')
+          .order('buchungsdatum', { ascending: false }).limit(3000);
+        fail(error); return data;
+      },
+      async updateUmsatz(id, patch) { const { error } = await sb.from('bank_umsaetze').update(patch).eq('id', id); fail(error); },
+      async updateUmsaetzeVor(datum) {
+        const { error } = await sb.from('bank_umsaetze').update({ zuordnung: 'ignoriert' }).is('zuordnung', null).lt('buchungsdatum', datum); fail(error);
+      },
+      /* Vertrieb und Team (05_vertrieb_team.sql) */
+      async listLeads() { const { data, error } = await sb.from('leads').select('*').order('created_at'); fail(error); return data; },
+      async saveLead(l) {
+        const o = { ...l, updated_at: new Date().toISOString() };
+        const q = l.id ? sb.from('leads').update(o).eq('id', l.id) : sb.from('leads').insert(o);
+        const { data, error } = await q.select().single(); fail(error); return data;
+      },
+      async deleteLead(id) { const { error } = await sb.from('leads').delete().eq('id', id); fail(error); },
+      async listTeam() { const { data, error } = await sb.from('team').select('*').order('created_at'); fail(error); return data; },
+      async saveTeam(t) {
+        const q = t.id ? sb.from('team').update(t).eq('id', t.id) : sb.from('team').insert(t);
+        const { data, error } = await q.select().single(); fail(error); return data;
+      }
     };
   }
 
@@ -121,12 +162,22 @@
     const ausgaben = [[-3, 'Restaurant Zeitsprung', 'Essen mit Kunde DeFORIS', 'Bewirtung', 64.8], [-12, 'Amazon', 'SD-Karten 2x 128 GB', 'Technik', 39.98],
       [-35, 'Deutsche Bahn', 'Fahrt Köln, Dreh', 'Fahrtkosten', 58.9], [-60, 'Thomann', 'Mikrofon Rode Wireless', 'Technik', 229], [-95, 'Meta', 'Werbeanzeigen', 'Werbung', 50],
       [-140, 'Druckerei', 'Visitenkarten', 'Werbung', 34.5]].map(([t, l, b, k, x]) => ({ id: uid(), datum: addDays(today, t), lieferant: l, beschreibung: b, kategorie: k, betrag: x, created_at: '' }));
+    const dateien = new Map(), bankKonten = [];
+    const team = [{ id: uid(), name: 'Luca', email: 'demo@media-wo.de', stunden_woche: 25, aktiv: true }, { id: uid(), name: 'Kai', email: 'kai@media-wo.de', stunden_woche: 15, aktiv: true }];
+    const leads = [
+      ['Zahnarztpraxis Dr. Muster', 'Zahnarzt', 'Trier', 'ZFA (m/w/d)', 'Neu', null], ['Physio am Dom', 'Physiotherapie', 'Trier', 'Physiotherapeut/in', 'Kontaktiert', addDays(today, -1)],
+      ['Pflegedienst Mosel', 'Ambulante Pflege', 'Schweich', 'Pflegefachkraft', 'Warte auf Antwort', addDays(today, 2)], ['Cabinet dentaire Lux', 'Zahnarzt', 'Grevenmacher', 'Assistante dentaire', 'Termin', today],
+      ['Ergo Saarburg', 'Ergotherapie', 'Saarburg', 'Ergotherapeut/in', 'Angebot', addDays(today, 5)], ['Praxis Dr. Beispiel', 'Arztpraxis', 'Konz', 'MFA', 'Gewonnen', null]]
+      .map(([name, branche, ort, stelle, status, next], i) => ({ id: 'l' + i, name, branche, land: ort === 'Grevenmacher' ? 'Luxemburg' : 'Deutschland', ort, stelle, ansprech: '', tel: '0651 12345' + i, mail: '', web: '', quelle: '', status, next, hist: [{ d: addDays(today, -10), t: 'Lead angelegt' }], created: addDays(today, -10), created_at: '' }));
+    const umsaetze = [[-1, 300, 'DeFORIS Unternehmensberatung', 'Rechnung ' + (today.slice(0, 4)) + '-018 Teilzahlung'], [-2, -32.4, 'Google Cloud EMEA', 'Google Workspace'], [-4, -64.8, 'Restaurant Zeitsprung', 'Kartenzahlung'],
+      [-6, -18.99, 'Amazon EU S.a r.l.', 'Bestellung 302-555'], [-9, -9.0, 'Sparkasse Trier', 'Kontofuehrung'], [-12, 250, 'Max Mustermann', 'Danke fuer das Video'], [-15, -120, 'Kai Olbrich', 'Umbuchung']]
+      .map(([t, b, g, z], i) => ({ id: uid(), iban: 'DE93585501300001168814', extern_id: 'd' + i, buchungsdatum: addDays(today, t), betrag: b, gegenpartei: g, zweck: z, zuordnung: null, rechnung_id: null, zahlung_id: null, ausgabe_id: null, fixkosten_id: null }));
     function statusNeu(rid) {
       const r = rechnungen.find(x => x.id === rid); if (!r || r.typ !== 'rechnung' || r.status === 'storniert') return;
       const zs = zahlungen.filter(z => z.rechnung_id === rid), sum = zs.reduce((a, z) => a + z.betrag, 0);
       if (sum >= r.brutto - 0.005) { r.status = 'bezahlt'; r.bezahlt_am = zs.map(z => z.datum).sort().pop(); } else { r.status = 'offen'; r.bezahlt_am = null; }
     }
-    function zahlung(r, datum, betrag, notiz) { zahlungen.push({ id: uid(), rechnung_id: r.id, datum, betrag, notiz: notiz || null, created_at: new Date().toISOString() }); statusNeu(r.id); }
+    function zahlung(r, datum, betrag, notiz, extra) { zahlungen.push({ id: uid(), rechnung_id: r.id, datum, betrag, notiz: notiz || null, created_at: new Date().toISOString(), ...(extra || {}) }); statusNeu(r.id); }
     let counter = 8;
     let session = null; const cbs = [];
 
@@ -205,7 +256,7 @@
         r.status = datum ? 'bezahlt' : 'offen'; r.bezahlt_am = datum || null; return wait(null);
       },
       async listZahlungen() { return wait(zahlungen); },
-      async createZahlung(z) { const r = rechnungen.find(x => x.id === z.rechnung_id); zahlung(r, z.datum, Number(z.betrag), z.notiz); return wait(zahlungen[zahlungen.length - 1]); },
+      async createZahlung(z) { const r = rechnungen.find(x => x.id === z.rechnung_id); zahlung(r, z.datum, Number(z.betrag), z.notiz, z.bank_umsatz_id ? { bank_umsatz_id: z.bank_umsatz_id } : null); return wait(zahlungen[zahlungen.length - 1]); },
       async deleteZahlung(id) { const i = zahlungen.findIndex(x => x.id === id), rid = zahlungen[i].rechnung_id; zahlungen.splice(i, 1); statusNeu(rid); return wait(null); },
       async listFixkosten() { return wait(fixkosten); },
       async saveFixkosten(f) {
@@ -218,7 +269,29 @@
         if (a.id) { Object.assign(ausgaben.find(x => x.id === a.id), a); return wait(a); }
         const n = { ...a, id: uid(), created_at: new Date().toISOString() }; ausgaben.push(n); return wait(n);
       },
-      async deleteAusgabe(id) { ausgaben.splice(ausgaben.findIndex(x => x.id === id), 1); return wait(null); }
+      async deleteAusgabe(id) { ausgaben.splice(ausgaben.findIndex(x => x.id === id), 1); return wait(null); },
+      async uploadBeleg(pfad, file) { dateien.set(pfad, file); return wait(pfad); },
+      async belegLink(pfad) { return URL.createObjectURL(dateien.get(pfad)); },
+      async belegDatei(pfad) { return dateien.get(pfad); },
+      async bank(aktion) {
+        if (aktion === 'banken') return wait({ banken: [{ name: 'Sparkasse Trier', psu_types: ['personal', 'business'] }, { name: 'Sparkasse Saarbrücken', psu_types: ['personal', 'business'] }] });
+        if (aktion === 'start') { bankKonten.splice(0, bankKonten.length, { uid: 'demo1', bank: 'Sparkasse Trier', iban: 'DE93 5855 0130 0001 1688 14', name: 'Geschäftskonto', gueltig_bis: addDays(today, 170) + 'T12:00:00Z', saldo: 2483.17, saldo_datum: new Date().toISOString(), letzter_abruf: new Date().toISOString(), aktiv: true }); return wait({ url: location.pathname + location.search }); }
+        if (aktion === 'abruf') { bankKonten.forEach(k => { k.letzter_abruf = new Date().toISOString(); k.saldo_datum = k.letzter_abruf; }); return wait({ konten: [] }); }
+        if (aktion === 'trennen') { bankKonten.forEach(k => k.aktiv = false); return wait({ ok: true }); }
+        return wait({});
+      },
+      async listBankKonten() { return wait(bankKonten); },
+      async listBankUmsaetze() { return wait(bankKonten.some(k => k.aktiv) ? umsaetze : []); },
+      async updateUmsatz(id, patch) { Object.assign(umsaetze.find(x => x.id === id), patch); return wait(null); },
+      async updateUmsaetzeVor(datum) { umsaetze.forEach(u => { if (!u.zuordnung && u.buchungsdatum < datum) u.zuordnung = 'ignoriert'; }); return wait(null); },
+      async listLeads() { return wait(leads); },
+      async saveLead(l) {
+        if (l.id) { Object.assign(leads.find(x => x.id === l.id), l); return wait(leads.find(x => x.id === l.id)); }
+        const n = { hist: [], status: 'Neu', ...l, id: uid(), created: today, created_at: new Date().toISOString() }; leads.push(n); return wait(n);
+      },
+      async deleteLead(id) { leads.splice(leads.findIndex(x => x.id === id), 1); return wait(null); },
+      async listTeam() { return wait(team); },
+      async saveTeam(t) { Object.assign(team.find(x => x.id === t.id), t); return wait(t); }
     };
   }
 

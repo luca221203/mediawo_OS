@@ -10,7 +10,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon.png">
 <meta name="theme-color" content="#171514">
-<link rel="stylesheet" href="css/app.css?v=12">
+<link rel="stylesheet" href="css/app.css?v=14">
 </head>
 <body>
 
@@ -34,10 +34,16 @@
     <div class="demo-badge" id="demoBadge" hidden>Demo-Modus: Beispieldaten, nichts wird gespeichert.</div>
     <nav class="nav" id="nav">
       <button data-view="start">Übersicht</button>
+      <div class="nav-gruppe">Vertrieb</div>
+      <button data-view="leads">Leads <span class="count" id="navLeads" hidden></span></button>
+      <div class="nav-gruppe">Buchhaltung</div>
+      <button data-view="finanzen">Finanzen</button>
       <button data-view="rechnungen">Rechnungen <span class="count" id="navOverdue" hidden></span></button>
       <button data-view="ausgaben">Ausgaben <span class="count soft" id="navBelege" hidden></span></button>
+      <button data-view="bank">Bank <span class="count soft" id="navBank" hidden></span></button>
       <button data-view="kunden">Kunden</button>
       <button data-view="leistungen">Leistungen</button>
+      <div class="nav-gruppe"></div>
       <button data-view="einstellungen">Einstellungen</button>
       <button data-view="neu" class="new">Neue Rechnung</button>
     </nav>
@@ -52,15 +58,15 @@
 <dialog id="dlg"></dialog>
 <div id="toast" role="status"></div>
 
-<script src="vendor/supabase.js?v=12"></script>
-<script src="vendor/jspdf.umd.min.js?v=12"></script>
-<script src="vendor/pdf-fonts.js?v=12"></script>
-<script src="js/config.js?v=12"></script>
-<script src="js/db.js?v=12"></script>
-<script src="js/doc.js?v=12"></script>
-<script src="js/pdf.js?v=12"></script>
-<script src="js/ablage.js?v=12"></script>
-<script src="js/belege.js?v=12"></script>
-<script src="js/app.js?v=12"></script>
+<script src="vendor/supabase.js?v=14"></script>
+<script src="vendor/jspdf.umd.min.js?v=14"></script>
+<script src="vendor/pdf-fonts.js?v=14"></script>
+<script src="js/config.js?v=14"></script>
+<script src="js/db.js?v=14"></script>
+<script src="js/doc.js?v=14"></script>
+<script src="js/pdf.js?v=14"></script>
+<script src="js/ablage.js?v=14"></script>
+<script src="js/belege.js?v=14"></script>
+<script src="js/app.js?v=14"></script>
 </body>
 </html>

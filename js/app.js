@@ -12,7 +12,15 @@
   const numIn = n => (Number(n) || 0).toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false });
   const whenTxt = iso => { if (!iso) return ''; const d = new Date(iso), t = d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }); return d.toDateString() === new Date().toDateString() ? 'heute ' + t : d.toLocaleDateString('de-DE') + ' ' + t; };
 
-  const S = { firma: null, kunden: [], leistungen: [], rechnungen: [], mahnungen: [], zahlungen: [], fixkosten: [], ausgaben: [], belegNeu: [], zOk: true, ui: { zAlle: false, aAlle: false, fAlle: false }, view: 'start', draft: null, filter: { jahr: 'alle', status: 'alle' }, periode: { art: 'jahr', ref: today() } };
+  /* Rückkehr von der Bank-Anmeldung abfangen, bevor irgendetwas die Adresse ändert */
+  let BANK_RUECK = (() => {
+    const q = new URLSearchParams(location.search);
+    if (!((q.has('code') && q.has('state')) || (q.has('error') && q.has('state')))) return null;
+    const r = { code: q.get('code'), state: q.get('state'), error: q.get('error'), beschreibung: q.get('error_description') };
+    history.replaceState(null, '', location.pathname + (q.has('demo') ? '?demo' : '') + location.hash);
+    return r;
+  })();
+  const S = { firma: null, kunden: [], leistungen: [], rechnungen: [], mahnungen: [], zahlungen: [], fixkosten: [], ausgaben: [], leads: [], team: [], vOk: false, belegNeu: [], bankKonten: [], umsaetze: [], bankOk: false, zOk: true, ui: { zAlle: false, aAlle: false, fAlle: false }, view: 'start', draft: null, filter: { jahr: 'alle', status: 'alle' }, periode: { art: 'jahr', ref: today() } };
 
   /* ---------- Hilfen ---------- */
   function toast(msg, err) { const t = $('#toast'); t.textContent = msg; t.className = err ? 'show err' : 'show'; clearTimeout(t._t); t._t = setTimeout(() => t.className = '', err ? 6000 : 2600); }
@@ -66,6 +74,9 @@
     /* Zahlungen und Fixkosten gibt es erst nach 03_zahlungen_fixkosten.sql. Bis dahin: bezahlte Rechnungen als je eine Zahlung werten. */
     try { S.ausgaben = await DB.listAusgaben(); } catch (e) { console.warn('Ausgaben', e); S.ausgaben = []; }
     belegeScannen();
+    await bankLaden();
+    try { [S.leads, S.team] = await Promise.all([DB.listLeads(), DB.listTeam()]); S.vOk = true; } catch (e) { console.warn('Vertrieb', e); S.vOk = false; S.leads = []; S.team = []; }
+    leadZaehler();
     try { [S.zahlungen, S.fixkosten] = await Promise.all([DB.listZahlungen(), DB.listFixkosten()]); S.zOk = true; }
     catch (e) {
       console.warn('Zahlungen/Fixkosten', e); S.zOk = false; S.fixkosten = [];
@@ -77,7 +88,7 @@
   /* ---------- PDF-Ablage & Datensicherung ---------- */
   let syncLaeuft = false, syncNochmal = false, syncTimer = null, fehlend = 0;
   function ablageSyncSpaeter() { clearTimeout(syncTimer); syncTimer = setTimeout(ablageSync, 800); }
-  function sicherungsDaten() { return { firma: S.firma, kunden: S.kunden, leistungen: S.leistungen, rechnungen: S.rechnungen, mahnungen: S.mahnungen, zahlungen: S.zOk ? S.zahlungen : [], fixkosten: S.fixkosten, ausgaben: S.ausgaben }; }
+  function sicherungsDaten() { return { firma: S.firma, kunden: S.kunden, leistungen: S.leistungen, rechnungen: S.rechnungen, mahnungen: S.mahnungen, zahlungen: S.zOk ? S.zahlungen : [], fixkosten: S.fixkosten, ausgaben: S.ausgaben, bank_umsaetze: S.umsaetze }; }
   async function ablageSync() {
     if (!S.firma) return;
     if (syncLaeuft) { syncNochmal = true; return; }
@@ -94,6 +105,18 @@
           if (!(await AB.existiertPdf(j.info)) && !(await AB.speicherePdf(j.info, await MWPDF.blob(j.md())))) fehlend++;
         }
       }
+      /* Belege aus der Cloud als Kopie in den Drive-Belege-Ordner (Archiv) */
+      if (AB.belege.state === 'on') {
+        for (const a of S.ausgaben.filter(x => (x.beleg_pfad || '').startsWith('cloud:') && !x.beleg_ordner)) {
+          if (AB.belege.state !== 'on') break;
+          try {
+            const pfad = a.beleg_pfad.slice(6), name = pfad.split('/').pop(), jahr = pfad.split('/')[0];
+            a.beleg_ordner = jahr + '/' + name;
+            if (!(await AB.belege.existiert([jahr], name))) { const blob = await DB.belegDatei(pfad); if (!(await AB.belege.datei([jahr], name, blob))) { a.beleg_ordner = null; continue; } }
+            await DB.saveAusgabe({ id: a.id, beleg_ordner: a.beleg_ordner });
+          } catch (e) { console.warn('Beleg-Kopie', e); a.beleg_ordner = null; }
+        }
+      }
     } catch (e) { console.warn('Ablage', e); }
     syncLaeuft = false; renderSide();
     if (S.view === 'einstellungen') { const a = $('#ablagePanels'); if (a) a.innerHTML = ablagePanels(); }
@@ -108,14 +131,14 @@
     scanLaeuft = true;
     try {
       const [dateien, ign] = await Promise.all([AB.belege.dateien(MWBELEG.istBeleg), belegIgnoriert()]);
-      const bekannt = new Set(S.ausgaben.map(a => a.beleg_pfad).filter(Boolean));
+      const bekannt = new Set(S.ausgaben.flatMap(a => [a.beleg_pfad, a.beleg_ordner]).filter(Boolean));
       S.belegNeu = dateien.filter(f => !bekannt.has(f.pfad) && !ign.has(f.pfad)).sort((a, b) => b.geaendert - a.geaendert);
       S.belegInfo = { zeit: new Date().toISOString(), gesamt: dateien.length, neu: S.belegNeu.length, fehler: dateien.fehler || (dateien.some(f => f.fehler) ? dateien.filter(f => f.fehler).length + ' Datei(en) nicht lesbar' : '') };
     } catch (e) { console.warn('Belege', e); S.belegInfo = { zeit: new Date().toISOString(), gesamt: 0, neu: 0, fehler: e.name || e.message }; }
     scanLaeuft = false; belegZaehler();
     if (S.view === 'ausgaben' && !dlg.open) viewAusgaben();
     if (S.view === 'einstellungen') { const a = $('#ablagePanels'); if (a) a.innerHTML = ablagePanels(); }
-    if (S.view === 'start' && !dlg.open) { const k = $('#belegHinweis'); if (k) k.innerHTML = belegHinweis(); }
+    if (S.view === 'finanzen' && !dlg.open) { const k = $('#belegHinweis'); if (k) k.innerHTML = belegHinweis(); }
   }
   function belegZaehler() {
     const c = $('#navBelege'); if (c) { c.hidden = !S.belegNeu.length; c.textContent = S.belegNeu.length; c.title = S.belegNeu.length + ' neue Belege'; }
@@ -125,7 +148,7 @@
   document.addEventListener('click', e => { if (e.target.closest('[data-beleg-suchen]')) { toast('Belege-Ordner wird durchsucht …'); belegeScannen().then(() => toast(S.belegNeu.length ? S.belegNeu.length + ' neue Belege gefunden' : 'Keine neuen Belege gefunden')); } });
   const belegHinweis = () => S.belegNeu.length ? `<button class="belegbox" data-beleg-pruefen><b>${S.belegNeu.length} ${S.belegNeu.length === 1 ? 'neuer Beleg' : 'neue Belege'}</b> im Ordner ${esc(AB.belege.name)}<span>Jetzt prüfen →</span></button>` : '';
   let fokusTimer = null;
-  window.addEventListener('focus', () => { clearTimeout(fokusTimer); fokusTimer = setTimeout(() => { if (S.firma && !dlg.open) belegeScannen(); }, 600); });
+  window.addEventListener('focus', () => { clearTimeout(fokusTimer); fokusTimer = setTimeout(() => { if (S.firma && !dlg.open) { belegeScannen(); bankAbruf(false); } }, 600); });
   document.addEventListener('click', e => { if (e.target.closest('[data-beleg-pruefen]')) belegePruefen(0); });
 
   function renderSide() {
@@ -217,6 +240,7 @@
     await guard(laden);
     go(S.view);
     linkPruefen();
+    bankRueckkehr().then(war => { if (!war) bankAbruf(false); });
   }
   function linkPruefen() {
     const typ = DB.linkTyp && DB.linkTyp();
@@ -263,8 +287,8 @@
     $$('#nav button').forEach(b => { if (b.dataset.view === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     const ue = S.rechnungen.filter(r => status(r) === 'ueberfaellig').length;
     const c = $('#navOverdue'); c.hidden = !ue; c.textContent = ue;
-    $('#main').onclick = null; $('#main').oninput = null;
-    ({ start: viewStart, rechnungen: viewRechnungen, neu: viewNeu, kunden: viewKunden, leistungen: viewLeistungen, ausgaben: viewAusgaben, einstellungen: viewFirma })[v]();
+    $('#main').onclick = null; $('#main').oninput = null; $('#main').onchange = null;
+    ({ start: viewStart, finanzen: viewFinanzen, leads: viewLeads, rechnungen: viewRechnungen, neu: viewNeu, kunden: viewKunden, leistungen: viewLeistungen, ausgaben: viewAusgaben, bank: viewBank, einstellungen: viewFirma })[v]();
     $('#main').focus({ preventScroll: true }); window.scrollTo(0, 0);
   }
 
@@ -396,7 +420,10 @@
     dlg.querySelectorAll('[data-z]').forEach(b => b.onclick = async () => {
       const z = zs.find(x => x.id === b.dataset.z);
       if (!await confirmDlg('Zahlung entfernen?', `Die Zahlung vom ${dDE(z.datum)} über ${eur(z.betrag)} wird gelöscht. Nur für Tippfehler gedacht.`, 'Entfernen', true)) return;
-      await guard(async () => { await DB.deleteZahlung(z.id); await laden(); go(S.view); }, 'Zahlung entfernt');
+      await guard(async () => {
+        for (const u of S.umsaetze.filter(x => x.zahlung_id === z.id)) await DB.updateUmsatz(u.id, { zuordnung: null, rechnung_id: null, zahlung_id: null });
+        await DB.deleteZahlung(z.id); await laden(); go(S.view);
+      }, 'Zahlung entfernt');
     });
   }
 
@@ -473,7 +500,7 @@
   const summeA = (von, bis) => r2(S.ausgaben.filter(a => imZeitraum(a.datum, von, bis)).reduce((s, a) => s + Number(a.betrag), 0));
   const summeZ = (von, bis) => r2(S.zahlungen.filter(z => imZeitraum(z.datum, von, bis)).reduce((a, z) => a + Number(z.betrag), 0));
 
-  function viewStart() {
+  function viewFinanzen() {
     const P = S.periode, pr = periode(P.art, P.ref), heute = today();
     const zs = S.zahlungen.filter(z => imZeitraum(z.datum, pr.von, pr.bis)).sort((a, b) => b.datum.localeCompare(a.datum));
     const eingang = r2(zs.reduce((a, z) => a + Number(z.betrag), 0));
@@ -493,10 +520,11 @@
     const kunde = id => { const r = S.rechnungen.find(x => x.id === id); return r ? r : {}; };
 
     $('#main').innerHTML = `
-      <div class="head"><div><h1>Übersicht</h1><p class="sub">${esc(S.firma.marke)} · Einnahmen und Kosten</p></div>
+      <div class="head"><div><h1>Finanzen</h1><p class="sub">Einnahmen und Kosten nach Jahr, Monat und Woche</p></div>
         <div class="btn-row"><button class="btn" data-aus-neu>Ausgabe erfassen</button><button class="btn primary" data-go="neu">Neue Rechnung</button></div></div>
       ${S.zOk ? '' : '<p class="note">Zahlungen und Fixkosten sind noch nicht eingerichtet. Bitte einmal <b>03_zahlungen_fixkosten.sql</b> im Supabase SQL Editor ausführen. Bis dahin zählt jede bezahlte Rechnung als eine Zahlung, Fixkosten fehlen.</p>'}
       <div class="ptool">
+        ${bankChip()}
         <div class="seg" role="group" aria-label="Zeitraum">${['jahr', 'monat', 'woche'].map(a => `<button data-p-art="${a}" aria-pressed="${a === pr.art}">${{ jahr: 'Jahr', monat: 'Monat', woche: 'Woche' }[a]}</button>`).join('')}</div>
         <div class="pnav"><button class="btn icon" data-p-nav="-1" aria-label="Zurück">‹</button><strong>${esc(pr.titel)}</strong><button class="btn icon" data-p-nav="1" aria-label="Weiter">›</button>
           ${laeuft ? '' : '<button class="btn small" data-p-heute>Heute</button>'}</div>
@@ -528,7 +556,7 @@
         </div>
         <div class="panel mini">
           <div class="chart-head"><h2>Variable Ausgaben</h2><span class="muted">${eur(variabel)}</span></div>
-          <div id="belegHinweis">${belegHinweis()}</div>
+          ${bankHinweis()}<div id="belegHinweis">${belegHinweis()}</div>
           ${as.length ? `<div class="mini-list">${(S.ui.aAlle ? as : as.slice(0, 3)).map(x => `<div class="click" data-aus-e="${x.id}"><span class="d">${ddmm(x.datum)}</span><span class="t">${esc(x.lieferant)}<small>${esc([x.kategorie, x.beschreibung].filter(Boolean).join(' · '))}</small></span><b>${eur(x.betrag)}</b></div>`).join('')}</div>
             ${as.length > 3 ? `<button class="btn link small more" data-toggle="aAlle">${S.ui.aAlle ? 'Weniger anzeigen' : `Alle ${as.length} anzeigen`}</button>` : ''}` : '<p class="empty small">Keine Ausgaben in diesem Zeitraum.</p>'}
           <button class="btn small" data-aus-neu style="margin-top:12px">+ Ausgabe</button>
@@ -543,13 +571,13 @@
     const tab = $('#main').onclick;
     $('#main').onclick = e => {
       const a = e.target.closest('[data-p-art]'), n = e.target.closest('[data-p-nav]'), h = e.target.closest('[data-p-heute]'), bar = e.target.closest('[data-drill]');
-      if (a) { P.art = a.dataset.pArt; if (!imZeitraum(P.ref, pr.von, pr.bis)) P.ref = pr.von; if (imZeitraum(heute, pr.von, pr.bis)) P.ref = heute; return viewStart(); }
-      if (n) { P.ref = verschieben({ art: pr.art, ref: P.ref }, +n.dataset.pNav); return viewStart(); }
-      if (h) { P.ref = heute; return viewStart(); }
-      const tg = e.target.closest('[data-toggle]'); if (tg) { S.ui[tg.dataset.toggle] = !S.ui[tg.dataset.toggle]; return viewStart(); }
-      if (e.target.closest('[data-aus-neu]')) return ausgabeDlg(null, viewStart);
-      const ae = e.target.closest('[data-aus-e]'); if (ae) return ausgabeDlg(S.ausgaben.find(x => x.id === ae.dataset.ausE), viewStart);
-      if (bar) { const t = pr.teile[+bar.dataset.drill]; P.art = t.art; P.ref = t.ref || t.von; return viewStart(); }
+      if (a) { P.art = a.dataset.pArt; if (!imZeitraum(P.ref, pr.von, pr.bis)) P.ref = pr.von; if (imZeitraum(heute, pr.von, pr.bis)) P.ref = heute; return viewFinanzen(); }
+      if (n) { P.ref = verschieben({ art: pr.art, ref: P.ref }, +n.dataset.pNav); return viewFinanzen(); }
+      if (h) { P.ref = heute; return viewFinanzen(); }
+      const tg = e.target.closest('[data-toggle]'); if (tg) { S.ui[tg.dataset.toggle] = !S.ui[tg.dataset.toggle]; return viewFinanzen(); }
+      if (e.target.closest('[data-aus-neu]')) return ausgabeDlg(null, viewFinanzen);
+      const ae = e.target.closest('[data-aus-e]'); if (ae) return ausgabeDlg(S.ausgaben.find(x => x.id === ae.dataset.ausE), viewFinanzen);
+      if (bar) { const t = pr.teile[+bar.dataset.drill]; P.art = t.art; P.ref = t.ref || t.von; return viewFinanzen(); }
       tab(e);
     };
     $('[data-go=neu]').addEventListener('click', () => go('neu'));
@@ -593,7 +621,7 @@
       c.addEventListener('mouseleave', () => { tip.hidden = true; });
     });
   }
-  window.addEventListener('resize', () => { if (S.view === 'start' && S.firma) { clearTimeout(window._rz); window._rz = setTimeout(() => zeichneChart(periode(S.periode.art, S.periode.ref)), 150); } });
+  window.addEventListener('resize', () => { if (S.view === 'finanzen' && S.firma) { clearTimeout(window._rz); window._rz = setTimeout(() => zeichneChart(periode(S.periode.art, S.periode.ref)), 150); } });
 
   /* ---------- Rechnungen ---------- */
   function viewRechnungen() {
@@ -858,6 +886,8 @@
         <div class="stack" id="ablagePanels">${ablagePanels()}</div>
         <div class="panel"><h2>Darstellung</h2><div class="btn-row">${themeButtons()}</div></div>
         <div class="panel" id="fixPanel">${fixPanel()}</div>
+        <div class="panel" id="bankPanel">${bankPanel()}</div>
+        <div class="panel" id="teamPanel">${teamPanel()}</div>
         <form id="ff" class="stack">
           <div class="panel"><h2>Firma</h2><div class="grid2">
             ${i('name', 'Firmenname')}${i('marke', 'Marke')}${i('inhaber', 'Inhaber (Grußzeile)', 'span2')}
@@ -933,12 +963,21 @@
       if (del) {
         const a = S.ausgaben.find(x => x.id === del.dataset.ausD);
         if (!await confirmDlg('Ausgabe löschen?', `${esc(a.lieferant)} vom ${dDE(a.datum)} über ${eur(a.betrag)} wird endgültig gelöscht.${a.beleg_pfad ? ' Die Belegdatei im Ordner bleibt erhalten und taucht danach wieder als neuer Beleg auf.' : ''}`, 'Löschen', true)) return;
-        await guard(async () => { await DB.deleteAusgabe(a.id); S.ausgaben = await DB.listAusgaben(); viewAusgaben(); belegeScannen(); ablageSyncSpaeter(); }, 'Ausgabe gelöscht');
+        await guard(async () => {
+          for (const u of S.umsaetze.filter(x => x.ausgabe_id === a.id)) await DB.updateUmsatz(u.id, { zuordnung: null, ausgabe_id: null });
+          await DB.deleteAusgabe(a.id); S.ausgaben = await DB.listAusgaben(); await bankLaden(); viewAusgaben(); belegeScannen(); ablageSyncSpaeter();
+        }, 'Ausgabe gelöscht');
       }
     };
   }
   document.addEventListener('click', e => { const b = e.target.closest('[data-beleg-open]'); if (b) { e.preventDefault(); belegOeffnen(b.dataset.belegOpen); } });
   async function belegOeffnen(pfad) {
+    if (pfad.startsWith('cloud:')) {
+      const w = window.open('', '_blank');
+      try { const url = await DB.belegLink(pfad.slice(6)); if (w) w.location = url; else window.open(url, '_blank'); }
+      catch (e) { if (w) w.close(); toast('Beleg konnte nicht geladen werden: ' + fehlerText(e), true); }
+      return;
+    }
     if (AB.belege.state === 'needs-permission') await AB.belege.freigeben();
     if (AB.belege.state !== 'on') return toast('Belege-Ordner ist nicht verbunden (Einstellungen).', true);
     try { const f = await AB.belege.lese(pfad); window.open(URL.createObjectURL(f), '_blank'); }
@@ -975,6 +1014,19 @@
     return gef.length ? `Erkannt: ${esc(gef.join(' · '))}. Bitte kurz prüfen.` : 'Nichts Eindeutiges erkannt. Bitte Werte selbst eintragen.';
   }
   const dateiSicher = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ß/g, 'ss').replace(/[^A-Za-z0-9 -]/g, '').trim().replace(/\s+/g, '_').slice(0, 30) || 'Beleg';
+  /* Beleg in den Cloud-Speicher (Supabase) laden; Kopie in den Drive-Ordner macht der Abgleich */
+  async function belegHochladen(file, o) {
+    const ext = ((file.name || '').match(/\.[A-Za-z0-9]+$/) || [file.type === 'application/pdf' ? '.pdf' : '.jpg'])[0].toLowerCase();
+    const pfad = `${o.datum.slice(0, 4)}/${o.datum}_${dateiSicher(o.lieferant)}_${numIn(o.betrag).replace(',', '-')}_${Math.random().toString(36).slice(2, 6)}${ext}`;
+    try { await DB.uploadBeleg(pfad, file); return 'cloud:' + pfad; }
+    catch (e) {
+      console.warn('Beleg-Upload', e);
+      if (AB.belege.state === 'needs-permission') await AB.belege.freigeben();
+      if (AB.belege.state === 'on') { const p = await belegAblegen(file, o); if (p) { toast('Cloud-Speicher noch nicht eingerichtet (04-SQL). Beleg liegt im Drive-Ordner.'); return p; } }
+      return null;
+    }
+  }
+  async function belegHochladenStill(file, o) { try { const p = `${o.datum.slice(0, 4)}/${dateiSicher(o.datum + '_' + o.lieferant)}_${Math.random().toString(36).slice(2, 6)}${(file.name.match(/\.[A-Za-z0-9]+$/) || ['.pdf'])[0].toLowerCase()}`; await DB.uploadBeleg(p, file); return 'cloud:' + p; } catch (e) { return null; } }
   async function belegAblegen(file, o) {
     const ext = (file.name.match(/\.[A-Za-z0-9]+$/) || ['.pdf'])[0].toLowerCase(), jahr = o.datum.slice(0, 4);
     const basis = `${o.datum}_${dateiSicher(o.lieferant)}_${numIn(o.betrag).replace(',', '-')}`;
@@ -986,13 +1038,11 @@
 
   function ausgabeDlg(a, done) {
     a = a || { datum: today(), kategorie: 'Sonstiges', betrag: '' };
-    const ordner = AB.belege.state === 'on' || AB.belege.state === 'needs-permission';
     openDlg(`<form id="af" class="dlg"><h2>${a.id ? 'Ausgabe bearbeiten' : 'Ausgabe erfassen'}</h2>
       <div style="margin-top:16px">${ausgabeFelder(a)}</div>
       <div class="belegfeld">
-        ${a.beleg_pfad ? `<div class="btn-row"><span class="muted">Beleg: <b>${esc(a.beleg_pfad.split('/').pop())}</b></span><button type="button" class="btn small" data-beleg-open="${esc(a.beleg_pfad)}">Öffnen</button><button type="button" class="btn small" id="bLoesen">Verknüpfung lösen</button></div>`
-          : ordner ? `<label class="f">Beleg anhängen (optional, PDF oder Foto)<input type="file" name="datei" accept="application/pdf,image/*"></label><p class="hint" id="bStatus" style="margin:6px 0 0">Wird im Belege-Ordner abgelegt und automatisch ausgelesen.</p>`
-          : `<p class="hint" style="margin:0">Ohne Beleg ist okay. Zum Anhängen erst unter Einstellungen den Belege-Ordner verbinden${AB.supported ? '' : ' (nur Chrome/Edge)'}.</p>`}
+        ${a.beleg_pfad ? `<div class="btn-row"><span class="muted">Beleg: <b>${esc(a.beleg_pfad.replace(/^cloud:/, '').split('/').pop())}</b></span><button type="button" class="btn small" data-beleg-open="${esc(a.beleg_pfad)}">Öffnen</button><button type="button" class="btn small" id="bLoesen">Verknüpfung lösen</button></div>`
+          : `<label class="f">Beleg (optional): Foto machen oder PDF wählen<input type="file" name="datei" accept="application/pdf,image/*"></label><p class="hint" id="bStatus" style="margin:6px 0 0">Wird sicher gespeichert und automatisch ausgelesen. Ohne Beleg ist auch okay.</p>`}
       </div>
       <div class="actions"><button type="button" class="btn" data-x>Abbrechen</button><button class="btn primary">Speichern</button></div></form>`);
     const form = $('#af');
@@ -1016,12 +1066,13 @@
       if (loesen) o.beleg_pfad = null;
       const f = fi && fi.files[0];
       if (f) {
-        if (AB.belege.state === 'needs-permission') await AB.belege.freigeben();
-        const pfad = AB.belege.state === 'on' ? await belegAblegen(f, o) : null;
-        if (pfad) o.beleg_pfad = pfad; else toast('Beleg konnte nicht im Ordner abgelegt werden. Ausgabe wird ohne Beleg gespeichert.', true);
+        const knopf = form.querySelector('.primary'); knopf.disabled = true; knopf.textContent = 'Beleg wird hochgeladen …';
+        const pfad = await belegHochladen(f, o);
+        knopf.disabled = false; knopf.textContent = 'Speichern';
+        if (pfad) o.beleg_pfad = pfad; else if (!await confirmDlg('Beleg nicht gespeichert', 'Der Beleg konnte nicht hochgeladen werden. Ausgabe trotzdem ohne Beleg speichern?', 'Ohne Beleg speichern')) return;
       }
       const ok = await guard(() => DB.saveAusgabe(o), 'Ausgabe gespeichert'); if (!ok) return;
-      closeDlg(); S.ausgaben = await DB.listAusgaben(); ablageSyncSpaeter(); belegeScannen(); done && done();
+      closeDlg(); S.ausgaben = await DB.listAusgaben(); ablageSyncSpaeter(); belegeScannen(); done && done(ok);
     };
   }
 
@@ -1057,7 +1108,10 @@
         const o = ausForm(form);
         if (o.betrag <= 0) { toast('Bitte einen Betrag größer als 0 eingeben.', true); return; }
         if (!o.lieferant) { toast('Bitte angeben, wo bzw. bei wem.', true); return; }
-        o.beleg_pfad = b.pfad;
+        if (S.bankOk) o.beleg_ordner = b.pfad;
+        const knopf = form.querySelector('.primary'); knopf.disabled = true;
+        o.beleg_pfad = (file && await belegHochladenStill(file, o)) || b.pfad;
+        knopf.disabled = false;
         const ok = await guard(() => DB.saveAusgabe(o)); if (!ok) return;
         gespeichert++; liste.splice(i, 1); zeige();
       };
@@ -1076,6 +1130,538 @@
     };
     zeige();
   }
+
+  /* ---------- Bank: Konto, Umsätze, automatischer Abgleich ---------- */
+  const normName = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\b(gmbh|ag|se|kg|eu|s\.?a\.?r\.?l\.?|sarl|ltd|inc|co|und|&)\b/g, ' ').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  const tageZwischen = (a, b) => Math.round((new Date(a) - new Date(b)) / 864e5);
+  const aktiveKonten = () => S.bankKonten.filter(k => k.aktiv);
+  const offeneUmsaetze = () => S.umsaetze.filter(u => !u.zuordnung);
+  let bankLaeuft = false;
+
+  async function bankLaden() {
+    try { [S.bankKonten, S.umsaetze] = await Promise.all([DB.listBankKonten(), DB.listBankUmsaetze()]); S.bankOk = true; }
+    catch (e) { console.warn('Bank', e); S.bankOk = false; S.bankKonten = []; S.umsaetze = []; }
+    bankZaehler();
+  }
+  function bankZaehler() {
+    const c = $('#navBank'); if (!c) return;
+    const n = offeneUmsaetze().length; c.hidden = !n; c.textContent = n > 99 ? '99+' : n;
+  }
+
+  /* Rückkehr von der Bank-Anmeldung (…?code=…&state=…) */
+  async function bankRueckkehr() {
+    if (!BANK_RUECK) return false;
+    const r = BANK_RUECK; BANK_RUECK = null;
+    if (r.error) { toast('Bankverbindung abgebrochen: ' + (r.beschreibung || r.error), true); return true; }
+    let erwartet = null; try { erwartet = localStorage.getItem('mw-bank-state'); localStorage.removeItem('mw-bank-state'); } catch (e) { }
+    if (erwartet && r.state !== erwartet) { toast('Sicherheitsprüfung der Bankverbindung fehlgeschlagen. Bitte erneut verbinden.', true); return true; }
+    toast('Bankverbindung wird eingerichtet …');
+    const ok = await guard(() => DB.bank('abschluss', { code: r.code }));
+    if (ok) { toast('Konto verbunden. Umsätze werden geladen …'); await bankAbruf(true, true); }
+    return true;
+  }
+
+  /* Abruf: automatisch höchstens alle 4 Stunden, von Hand jederzeit */
+  async function bankAbruf(manuell, still) {
+    if (!S.bankOk || bankLaeuft || !aktiveKonten().length) return;
+    const zuletzt = Math.max(0, ...aktiveKonten().map(k => k.letzter_abruf ? new Date(k.letzter_abruf).getTime() : 0));
+    if (!manuell && Date.now() - zuletzt < 4 * 3600e3) return;
+    bankLaeuft = true; bankStatusZeigen();
+    try {
+      const r = await DB.bank('abruf');
+      const fehler = (r.konten || []).filter(k => k.fehler);
+      await bankLaden();
+      const n = await abgleich();
+      if (fehler.length) toast(fehler.map(f => f.fehler).join(' · '), true);
+      else if (manuell && !still) toast('Konto aktualisiert' + (n ? ` · ${n} automatisch zugeordnet` : ''));
+      else if (still) toast(`Konto verbunden · ${S.umsaetze.length} Umsätze geladen${n ? ` · ${n} automatisch zugeordnet` : ''}`);
+    } catch (e) { if (manuell) toast(fehlerText(e), true); else console.warn('Bankabruf', e); }
+    bankLaeuft = false;
+    if (!dlg.open) go(S.view); else bankStatusZeigen();
+  }
+  function bankStatusZeigen() { const el = $('#bankChip'); if (el) el.outerHTML = bankChip(); }
+
+  /* ---------- Automatischer Abgleich ---------- */
+  function fixkostenFuer(u) {
+    const name = normName(u.gegenpartei);
+    const frueher = name && S.umsaetze.find(x => x.zuordnung === 'fixkosten' && x.fixkosten_id && normName(x.gegenpartei) === name);
+    if (frueher && S.fixkosten.some(f => f.id === frueher.fixkosten_id)) return S.fixkosten.find(f => f.id === frueher.fixkosten_id);
+    const text = ' ' + normName(u.gegenpartei + ' ' + (u.zweck || '')) + ' ';
+    return S.fixkosten.filter(f => f.aktiv).find(f => normName(f.anbieter).split(' ').filter(w => w.length >= 4 && !['team', 'uber', 'ueber', 'trier', 'media'].includes(w)).some(w => text.includes(' ' + w + ' ') || text.includes(' ' + w)));
+  }
+  function rechnungFuer(u) {
+    const text = (u.zweck || '') + ' ' + (u.gegenpartei || '');
+    return S.rechnungen.find(r => r.typ === 'rechnung' && r.status !== 'storniert' && r.nummer &&
+      new RegExp('(^|[^0-9])' + r.nummer.replace(/-/g, '[-\\s/]?') + '([^0-9]|$)').test(text));
+  }
+  async function umsatzZuRechnung(u, r) {
+    const belegt = new Set(S.umsaetze.map(x => x.zahlung_id).filter(Boolean));
+    const frei = S.zahlungen.filter(z => z.rechnung_id === r.id && !belegt.has(z.id) && !z.bank_umsatz_id && !String(z.id).startsWith('alt-'));
+    const gleich = frei.find(z => Math.abs(Number(z.betrag) - u.betrag) < 0.005);
+    let zahlungId;
+    if (gleich && /geschätzt/i.test(gleich.notiz || '')) {
+      /* Altbestand mit geschätztem Datum: durch die echte Buchung ersetzen */
+      await DB.deleteZahlung(gleich.id);
+      zahlungId = (await DB.createZahlung({ rechnung_id: r.id, datum: u.buchungsdatum, betrag: u.betrag, notiz: 'Bank: ' + (u.gegenpartei || ''), bank_umsatz_id: u.id })).id;
+    } else if (gleich) zahlungId = gleich.id;
+    else if (r.status === 'bezahlt') return false;   /* schon bezahlt, kein passender Eintrag: lieber selbst entscheiden */
+    else zahlungId = (await DB.createZahlung({ rechnung_id: r.id, datum: u.buchungsdatum, betrag: u.betrag, notiz: 'Bank: ' + (u.gegenpartei || ''), bank_umsatz_id: u.id })).id;
+    await DB.updateUmsatz(u.id, { zuordnung: 'rechnung', rechnung_id: r.id, zahlung_id: zahlungId });
+    Object.assign(u, { zuordnung: 'rechnung', rechnung_id: r.id, zahlung_id: zahlungId });
+    return true;
+  }
+  async function abgleich() {
+    if (!S.zOk) return 0;
+    let n = 0, rechnungGeaendert = false;
+    for (const u of offeneUmsaetze()) {
+      try {
+        if (u.betrag > 0) {
+          const r = rechnungFuer(u);
+          if (r && await umsatzZuRechnung(u, r)) { n++; rechnungGeaendert = true; S.zahlungen = await DB.listZahlungen(); }
+        } else {
+          const genutzt = new Set(S.umsaetze.map(x => x.ausgabe_id).filter(Boolean));
+          const a = S.ausgaben.find(a => !genutzt.has(a.id) && Math.abs(Number(a.betrag) + u.betrag) < 0.005 && Math.abs(tageZwischen(a.datum, u.buchungsdatum)) <= 7);
+          if (a) { await DB.updateUmsatz(u.id, { zuordnung: 'ausgabe', ausgabe_id: a.id }); Object.assign(u, { zuordnung: 'ausgabe', ausgabe_id: a.id }); n++; continue; }
+          const f = fixkostenFuer(u);
+          if (f) { await DB.updateUmsatz(u.id, { zuordnung: 'fixkosten', fixkosten_id: f.id }); Object.assign(u, { zuordnung: 'fixkosten', fixkosten_id: f.id }); n++; }
+        }
+      } catch (e) { console.warn('Abgleich', u, e); }
+    }
+    if (rechnungGeaendert) { S.rechnungen = await DB.listRechnungen(); S.zahlungen = await DB.listZahlungen(); ablageSyncSpaeter(); }
+    bankZaehler();
+    return n;
+  }
+
+  /* ---------- Anzeige ---------- */
+  const zuordTxt = u => {
+    if (u.zuordnung === 'rechnung') { const r = S.rechnungen.find(x => x.id === u.rechnung_id); return 'Rechnung ' + (r ? r.nummer : ''); }
+    if (u.zuordnung === 'ausgabe') { const a = S.ausgaben.find(x => x.id === u.ausgabe_id); return 'Ausgabe' + (a ? ' · ' + a.kategorie : ''); }
+    if (u.zuordnung === 'fixkosten') { const f = S.fixkosten.find(x => x.id === u.fixkosten_id); return 'Fixkosten' + (f ? ' · ' + f.anbieter : ''); }
+    return { privat: 'Privat / Umbuchung', ignoriert: 'Ausgeblendet' }[u.zuordnung] || '';
+  };
+  function bankChip() {
+    const k = aktiveKonten();
+    if (!S.bankOk || !k.length) return '<span id="bankChip"></span>';
+    const saldo = k.reduce((a, x) => a + Number(x.saldo || 0), 0), stand = k[0].saldo_datum, abl = k.find(x => x.gueltig_bis && new Date(x.gueltig_bis) - Date.now() < 14 * 864e5);
+    return `<button class="bankchip${abl ? ' warn' : ''}" id="bankChip" data-view-go="bank" title="${abl ? 'Bankfreigabe läuft bald ab' : 'Kontoumsätze ansehen'}"><span>Kontostand</span><b>${eur(saldo)}</b><small>${bankLaeuft ? 'wird aktualisiert …' : stand ? whenTxt(stand) : ''}${abl ? ' · Freigabe erneuern' : ''}</small></button>`;
+  }
+  document.addEventListener('click', e => { const b = e.target.closest('[data-view-go]'); if (b) go(b.dataset.viewGo); });
+  const bankHinweis = () => { const n = offeneUmsaetze().filter(u => u.betrag < 0).length; return n ? `<button class="belegbox" data-view-go="bank"><b>${n} ${n === 1 ? 'Abbuchung' : 'Abbuchungen'}</b> vom Konto zuordnen<span>Ansehen →</span></button>` : ''; };
+
+  function viewBank() {
+    const k = aktiveKonten();
+    if (!S.bankOk || !k.length) {
+      $('#main').innerHTML = `<div class="head"><div><h1>Bank</h1><p class="sub">Kontostand und Umsätze des Geschäftskontos, automatisch abgeglichen.</p></div></div>
+        <div class="table-wrap"><p class="empty">${S.bankOk ? 'Noch kein Konto verbunden.' : 'Die Bankanbindung ist noch nicht eingerichtet (04_belege_bank.sql und Edge Function).'}<br><br><button class="btn primary" data-go-settings>Unter Einstellungen verbinden</button></p></div>`;
+      return;
+    }
+    const f = S.filter.bank || 'offen', j = S.filter.bankJahr || today().slice(0, 4);
+    const jahre = [...new Set([today().slice(0, 4), ...S.umsaetze.map(u => u.buchungsdatum.slice(0, 4))])].sort().reverse();
+    let list = S.umsaetze.filter(u => j === 'alle' || u.buchungsdatum.startsWith(j));
+    const nOffen = list.filter(u => !u.zuordnung).length;
+    if (f === 'offen') list = list.filter(u => !u.zuordnung);
+    if (f === 'ein') list = list.filter(u => u.betrag > 0);
+    if (f === 'aus') list = list.filter(u => u.betrag < 0);
+    const ein = r2(list.filter(u => u.betrag > 0).reduce((a, u) => a + Number(u.betrag), 0)), aus = r2(list.filter(u => u.betrag < 0).reduce((a, u) => a + Number(u.betrag), 0));
+    const abl = k.find(x => x.gueltig_bis && new Date(x.gueltig_bis) - Date.now() < 14 * 864e5);
+    const opt = (v, l, cur) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${l}</option>`;
+    $('#main').innerHTML = `
+      <div class="head"><div><h1>Bank</h1><p class="sub">${esc(k.map(x => [x.bank, x.iban].filter(Boolean).join(' · ')).join(', '))}</p></div>
+        <div class="btn-row"><button class="btn" data-bank-abruf>${bankLaeuft ? 'Wird aktualisiert …' : 'Jetzt aktualisieren'}</button></div></div>
+      ${abl ? `<p class="note">Die Freigabe der Bank läuft am ${dDE(abl.gueltig_bis.slice(0, 10))} ab. Danach kommen keine neuen Umsätze mehr. <button class="btn small" data-bank-verbinden>Jetzt erneuern</button></p>` : ''}
+      ${k.some(x => x.letzter_fehler) ? `<p class="note">${esc(k.map(x => x.letzter_fehler).filter(Boolean).join(' · '))}</p>` : ''}
+      <div class="summary">
+        <div><span class="l">Kontostand</span><span class="v">${eur(k.reduce((a, x) => a + Number(x.saldo || 0), 0))}</span><span class="s">Stand ${k[0].saldo_datum ? whenTxt(k[0].saldo_datum) : '–'}</span></div>
+        <div><span class="l">Eingänge${j !== 'alle' ? ' ' + j : ''}</span><span class="v">${eur(ein)}</span><span class="s">in der Auswahl unten</span></div>
+        <div><span class="l">Abgänge${j !== 'alle' ? ' ' + j : ''}</span><span class="v">${eur(Math.abs(aus))}</span><span class="s">in der Auswahl unten</span></div>
+        <div class="${nOffen ? 'alert' : ''}"><span class="l">Zuzuordnen</span><span class="v">${nOffen}</span><span class="s">${nOffen ? 'Umsätze ohne Zuordnung' : 'Alles zugeordnet'}</span></div>
+      </div>
+      <div class="toolbar">
+        <div class="seg">${[['offen', 'Zuzuordnen'], ['alle', 'Alle'], ['ein', 'Eingänge'], ['aus', 'Abgänge']].map(([v, l]) => `<button data-bank-f="${v}" aria-pressed="${v === f}">${l}</button>`).join('')}</div>
+        <select id="bJahr">${opt('alle', 'Alle Jahre', j)}${jahre.map(x => opt(x, x, j)).join('')}</select>
+        ${nOffen ? '<button class="btn" data-bank-alt>Ältere ausblenden …</button>' : ''}
+      </div>
+      ${list.length ? `<div class="table-wrap"><table class="list"><thead><tr><th>Datum</th><th>Von / an</th><th>Zuordnung</th><th class="num">Betrag</th><th></th></tr></thead><tbody>
+        ${list.slice(0, 400).map(u => `<tr><td class="nowrap">${dDE(u.buchungsdatum)}</td><td>${esc(u.gegenpartei || '–')}${u.zweck ? `<br><span class="muted klein">${esc(u.zweck.slice(0, 120))}</span>` : ''}</td>
+          <td>${u.zuordnung ? `<span class="tag">${esc(zuordTxt(u))}</span>` : '<span class="tag offen">offen</span>'}</td>
+          <td class="num nowrap">${u.betrag > 0 ? '+' : '−'} ${eur(Math.abs(u.betrag))}</td>
+          <td><div class="btn-row end"><button class="btn small ${u.zuordnung ? '' : 'primary'}" data-umsatz="${u.id}">${u.zuordnung ? 'Ändern' : 'Zuordnen'}</button></div></td></tr>`).join('')}
+        </tbody></table>${list.length > 400 ? '<p class="hint" style="padding:12px 16px">Es werden die neuesten 400 angezeigt. Filter nutzen.</p>' : ''}</div>`
+        : `<div class="table-wrap"><p class="empty">${f === 'offen' ? 'Alles zugeordnet.' : 'Keine Umsätze.'}</p></div>`}`;
+    $('#bJahr').onchange = e => { S.filter.bankJahr = e.target.value; viewBank(); };
+    $('#main').onclick = async e => {
+      const fb = e.target.closest('[data-bank-f]'); if (fb) { S.filter.bank = fb.dataset.bankF; return viewBank(); }
+      if (e.target.closest('[data-bank-abruf]')) return bankAbruf(true);
+      if (e.target.closest('[data-bank-verbinden]')) return bankVerbindenDlg();
+      if (e.target.closest('[data-bank-alt]')) return altAusblendenDlg();
+      const u = e.target.closest('[data-umsatz]'); if (u) umsatzDlg(S.umsaetze.find(x => x.id === u.dataset.umsatz));
+    };
+  }
+  function altAusblendenDlg() {
+    openDlg(`<form id="altf" class="dlg"><h2>Ältere Umsätze ausblenden</h2><p class="sub">Alle noch nicht zugeordneten Umsätze vor diesem Datum werden als „ausgeblendet“ markiert. Sinnvoll für die Zeit, die ihr schon von Hand erfasst habt. Lässt sich pro Umsatz wieder ändern.</p>
+      <label class="f" style="margin-top:16px">Ausblenden vor<input type="date" name="d" value="${today().slice(0, 4)}-01-01" required></label>
+      <div class="actions"><button type="button" class="btn" data-x>Abbrechen</button><button class="btn primary">Ausblenden</button></div></form>`);
+    dlg.querySelector('[data-x]').onclick = closeDlg;
+    $('#altf').onsubmit = async e => {
+      e.preventDefault(); const d = new FormData(e.target).get('d'); closeDlg();
+      await guard(async () => { await DB.updateUmsaetzeVor(d); await bankLaden(); viewBank(); }, 'Ältere Umsätze ausgeblendet');
+    };
+  }
+
+  /* Einen Umsatz zuordnen */
+  function umsatzDlg(u) {
+    const ein = u.betrag > 0, betrag = Math.abs(u.betrag);
+    const offeneR = S.rechnungen.filter(r => r.typ === 'rechnung' && r.status === 'offen').map(r => ({ r, diff: Math.abs(offenBetrag(r) - betrag) })).sort((a, b) => a.diff - b.diff);
+    const genutzt = new Set(S.umsaetze.filter(x => x.id !== u.id).map(x => x.ausgabe_id).filter(Boolean));
+    const kandA = S.ausgaben.filter(a => !genutzt.has(a.id) && Math.abs(Number(a.betrag) - betrag) < 0.005).slice(0, 5);
+    const fixVorschlag = !ein && fixkostenFuer(u);
+    openDlg(`<div class="dlg"><h2>${ein ? 'Eingang' : 'Abbuchung'} über ${eur(betrag)}</h2>
+      <p class="sub">${dDE(u.buchungsdatum)} · ${esc(u.gegenpartei || 'ohne Namen')}${u.gegen_iban ? ' · ' + esc(u.gegen_iban) : ''}</p>
+      ${u.zweck ? `<p class="zweck">${esc(u.zweck)}</p>` : ''}
+      ${u.zuordnung ? `<p class="hint">Aktuell: <b>${esc(zuordTxt(u))}</b> <button class="btn link small" data-u="loesen">Zuordnung lösen</button></p>` : ''}
+      <div class="wahl">
+      ${ein ? `
+        <h3>Zu einer offenen Rechnung</h3>
+        ${offeneR.length ? offeneR.slice(0, 6).map(({ r, diff }) => `<button class="wahl-btn" data-u="r:${r.id}"><span><b>${esc(r.nummer)}</b> · ${esc(kundeName(r.kunde_snapshot))}</span><span>offen ${eur(offenBetrag(r))}${diff < 0.005 ? ' · <b>passt genau</b>' : ''}</span></button>`).join('') : '<p class="hint">Keine offenen Rechnungen.</p>'}
+        <h3>Sonst</h3>
+        <button class="wahl-btn" data-u="privat"><span>Privat / Einlage / Umbuchung</span><span>zählt nicht als Einnahme</span></button>`
+      : `
+        ${kandA.length ? `<h3>Schon erfasste Ausgabe</h3>${kandA.map(a => `<button class="wahl-btn" data-u="a:${a.id}"><span><b>${esc(a.lieferant)}</b> · ${dDE(a.datum)}</span><span>${eur(a.betrag)}</span></button>`).join('')}` : ''}
+        <h3>Neu</h3>
+        <button class="wahl-btn" data-u="neu"><span><b>Als Ausgabe übernehmen</b></span><span>mit Beleg-Foto möglich</span></button>
+        <h3>Fixkosten</h3>
+        <select id="uFix"><option value="">Fixkosten-Posten wählen …</option>${S.fixkosten.map(f => `<option value="${f.id}" ${fixVorschlag && fixVorschlag.id === f.id ? 'selected' : ''}>${esc(f.anbieter)} · ${eur(f.betrag)}</option>`).join('')}</select>
+        <button class="wahl-btn" data-u="fix" style="margin-top:8px"><span>Als Fixkosten zuordnen</span><span>künftige Abbuchungen gleichen Namens automatisch</span></button>
+        <h3>Sonst</h3>
+        <button class="wahl-btn" data-u="privat"><span>Privat / Entnahme / Umbuchung</span><span>zählt nicht als Ausgabe</span></button>`}
+        <button class="wahl-btn" data-u="ignoriert"><span>Ausblenden</span><span>nicht relevant</span></button>
+      </div>
+      <div class="actions"><button class="btn" data-x>Schließen</button></div></div>`);
+    dlg.querySelector('[data-x]').onclick = closeDlg;
+    dlg.querySelectorAll('[data-u]').forEach(b => b.onclick = () => umsatzSetzen(u, b.dataset.u));
+  }
+  async function umsatzSetzen(u, w) {
+    const fertig = async msg => { closeDlg(); await bankLaden(); S.ausgaben = await DB.listAusgaben(); go(S.view); if (msg) toast(msg); };
+    await guard(async () => {
+      if (w === 'loesen') {
+        if (u.zuordnung === 'rechnung' && u.zahlung_id) {
+          const z = S.zahlungen.find(x => x.id === u.zahlung_id);
+          if (z && z.bank_umsatz_id === u.id) await DB.deleteZahlung(z.id);
+          S.rechnungen = await DB.listRechnungen(); S.zahlungen = await DB.listZahlungen();
+        }
+        await DB.updateUmsatz(u.id, { zuordnung: null, rechnung_id: null, zahlung_id: null, ausgabe_id: null, fixkosten_id: null });
+        return fertig('Zuordnung gelöst');
+      }
+      if (u.zuordnung) await umsatzSetzenLoesenStill(u);
+      if (w.startsWith('r:')) {
+        const r = S.rechnungen.find(x => x.id === w.slice(2));
+        await umsatzZuRechnung(u, r); S.rechnungen = await DB.listRechnungen(); S.zahlungen = await DB.listZahlungen(); ablageSyncSpaeter();
+        return fertig('Zahlung zu ' + r.nummer + ' gebucht');
+      }
+      if (w.startsWith('a:')) { await DB.updateUmsatz(u.id, { zuordnung: 'ausgabe', ausgabe_id: w.slice(2) }); return fertig('Mit Ausgabe verknüpft'); }
+      if (w === 'fix') {
+        const id = $('#uFix').value; if (!id) { toast('Bitte einen Fixkosten-Posten wählen.', true); return; }
+        await DB.updateUmsatz(u.id, { zuordnung: 'fixkosten', fixkosten_id: id });
+        Object.assign(u, { zuordnung: 'fixkosten', fixkosten_id: id }); const n = await abgleich();
+        return fertig('Als Fixkosten zugeordnet' + (n ? ` · ${n} weitere automatisch` : ''));
+      }
+      if (w === 'privat' || w === 'ignoriert') { await DB.updateUmsatz(u.id, { zuordnung: w }); return fertig(); }
+      if (w === 'neu') {
+        const v = MWBELEG.auswerten((u.gegenpartei || '') + '\n' + (u.zweck || ''), '', 0);
+        closeDlg();
+        ausgabeDlg({ datum: u.buchungsdatum, betrag: Math.abs(u.betrag), lieferant: v.lieferant && v.lieferant !== u.zweck ? (u.gegenpartei || v.lieferant) : (u.gegenpartei || ''), beschreibung: (u.zweck || '').slice(0, 120), kategorie: v.kategorie || 'Sonstiges' }, async a => {
+          if (a && a.id) { await DB.updateUmsatz(u.id, { zuordnung: 'ausgabe', ausgabe_id: a.id }); await bankLaden(); toast('Ausgabe angelegt und mit dem Umsatz verknüpft'); }
+          go(S.view);
+        });
+      }
+    });
+  }
+  async function umsatzSetzenLoesenStill(u) {
+    if (u.zuordnung === 'rechnung' && u.zahlung_id) { const z = S.zahlungen.find(x => x.id === u.zahlung_id); if (z && z.bank_umsatz_id === u.id) await DB.deleteZahlung(z.id); }
+    await DB.updateUmsatz(u.id, { zuordnung: null, rechnung_id: null, zahlung_id: null, ausgabe_id: null, fixkosten_id: null });
+    Object.assign(u, { zuordnung: null, rechnung_id: null, zahlung_id: null, ausgabe_id: null, fixkosten_id: null });
+  }
+
+  /* ---------- Verbinden (Einstellungen) ---------- */
+  function bankPanel() {
+    if (!S.bankOk) return `<h2>Bankverbindung</h2><p class="note" style="margin:0">Noch nicht eingerichtet. Dafür einmal <b>04_belege_bank.sql</b> im Supabase SQL Editor ausführen und die Edge Function „bank“ anlegen (Anleitung im Chat).</p>`;
+    const k = aktiveKonten();
+    if (!k.length) return `<h2>Bankverbindung</h2><p class="hint">Verbindet das Geschäftskonto. Die App liest dann Kontostand und Umsätze (nur lesen, keine Überweisungen) und ordnet Zahlungseingänge und Abbuchungen automatisch zu. Ihr meldet euch dafür direkt bei der Bank an und bestätigt mit pushTAN. Die Freigabe gilt bis zu 180 Tage.</p>
+      <button class="btn primary" data-bank-verbinden>Konto verbinden</button>`;
+    return `<h2>Bankverbindung</h2>
+      ${k.map(x => `<p><b>${esc(x.bank || '')}</b> · ${esc(x.iban || '')}${x.name ? ' · ' + esc(x.name) : ''}<br>
+        <span class="hint">Kontostand ${eur(x.saldo)} · zuletzt abgerufen ${x.letzter_abruf ? whenTxt(x.letzter_abruf) : 'noch nie'} · Freigabe gültig bis ${x.gueltig_bis ? dDE(x.gueltig_bis.slice(0, 10)) : '–'}${x.letzter_fehler ? ' · <b>' + esc(x.letzter_fehler) + '</b>' : ''}</span></p>`).join('')}
+      <div class="btn-row"><button class="btn" data-bank-abruf>Jetzt aktualisieren</button><button class="btn" data-bank-verbinden>Freigabe erneuern</button><button class="btn danger" data-bank-trennen>Trennen</button></div>`;
+  }
+  document.addEventListener('click', async e => {
+    if (S.view !== 'einstellungen' && S.view !== 'bank') return;
+    if (e.target.closest('#bankPanel [data-bank-verbinden]')) bankVerbindenDlg();
+    if (e.target.closest('#bankPanel [data-bank-abruf]')) { await bankAbruf(true); const p = $('#bankPanel'); if (p) p.innerHTML = bankPanel(); }
+    if (e.target.closest('#bankPanel [data-bank-trennen]')) {
+      if (!await confirmDlg('Bankverbindung trennen?', 'Die App ruft danach keine Umsätze mehr ab. Bereits geladene Umsätze und Zuordnungen bleiben erhalten.', 'Trennen', true)) return;
+      await guard(async () => { await DB.bank('trennen'); await bankLaden(); const p = $('#bankPanel'); if (p) p.innerHTML = bankPanel(); }, 'Bankverbindung getrennt');
+    }
+  });
+  async function bankVerbindenDlg() {
+    openDlg(`<div class="dlg"><h2>Konto verbinden</h2><p class="sub">Bank suchen, dann geht es zur Anmeldung bei der Bank.</p>
+      <label class="f" style="margin-top:16px">Bank<input id="bSuche" value="Sparkasse Trier" autocomplete="off"></label>
+      <div class="wahl" id="bListe"><p class="hint">Wird gesucht …</p></div>
+      <label class="check" style="margin-top:12px"><input type="checkbox" id="bPrivat"> Privatkonto statt Geschäftskonto</label>
+      <div class="actions"><button class="btn" data-x>Abbrechen</button></div></div>`);
+    dlg.querySelector('[data-x]').onclick = closeDlg;
+    let t = null;
+    const suchen = async () => {
+      const box = $('#bListe'); if (!box) return;
+      try {
+        const r = await DB.bank('banken', { suche: $('#bSuche').value.trim() });
+        box.innerHTML = (r.banken || []).length ? r.banken.slice(0, 12).map(b => `<button class="wahl-btn" data-bank="${esc(b.name)}"><span><b>${esc(b.name)}</b></span><span>${(b.psu_types || []).includes('business') ? 'Geschäftskonto möglich' : 'nur Privatkonto'}</span></button>`).join('') : '<p class="hint">Keine Bank gefunden.</p>';
+      } catch (e) { box.innerHTML = `<p class="note">${esc(fehlerText(e))}</p>`; }
+    };
+    $('#bSuche').oninput = () => { clearTimeout(t); t = setTimeout(suchen, 350); };
+    $('#bListe').onclick = async e => {
+      const b = e.target.closest('[data-bank]'); if (!b) return;
+      const state = crypto.randomUUID(); try { localStorage.setItem('mw-bank-state', state); } catch (e2) { }
+      b.disabled = true; b.querySelector('span:last-child').textContent = 'Weiterleitung zur Bank …';
+      const r = await guard(() => DB.bank('start', { bank: b.dataset.bank, psu_type: $('#bPrivat').checked ? 'personal' : 'business', redirect: location.origin + location.pathname, state }));
+      if (r && r.url) {
+        if (DB.demo) { closeDlg(); await bankLaden(); await bankAbruf(true, true); return; }
+        location.href = r.url;
+      } else b.disabled = false;
+    };
+    suchen();
+  }
+
+  /* ---------- Vertrieb: Leads ---------- */
+  const L_STATUS = ['Neu', 'Kontaktiert', 'Warte auf Antwort', 'Nachfassen', 'Termin', 'Angebot', 'Gewonnen', 'Verloren'];
+  const L_BRANCHEN = ['Physiotherapie', 'Ergotherapie', 'Zahnarzt', 'Arztpraxis', 'Ambulante Pflege', 'Pflegeheim', 'Sozialwesen', 'Sonstiges'];
+  const L_WARTEN = ['Kontaktiert', 'Warte auf Antwort'];
+  const L_ENDE = ['Gewonnen', 'Verloren'];
+  const leadFaellig = l => l.next && l.next <= today() && !L_ENDE.includes(l.status);
+  const sicherUrl = u => /^https:\/\//i.test(u || '') ? u : '';
+  const kurzDatum = s => s ? s.slice(8, 10) + '.' + s.slice(5, 7) + '.' : '';
+
+  function leadsFiltern() {
+    const f = S.lf, q = (f.q || '').toLowerCase();
+    return S.leads.filter(l => (!f.status || l.status === f.status) && (!f.branche || l.branche === f.branche) && (!f.land || l.land === f.land) &&
+      (!q || [l.name, l.ort, l.stelle, l.ansprech].join(' ').toLowerCase().includes(q)))
+      .sort((a, b) => (leadFaellig(b) - leadFaellig(a)) || ((a.next || '9') > (b.next || '9') ? 1 : (a.next || '9') < (b.next || '9') ? -1 : 0) || String(a.name).localeCompare(b.name));
+  }
+  function leadKontakt(l) {
+    let h = '';
+    if (l.tel) h += `<button class="btn small" data-copy="${esc(l.tel)}" title="Nummer kopieren">${esc(l.tel)}</button>`;
+    if (l.mail) h += `<button class="btn small" data-copy="${esc(l.mail)}" title="Adresse kopieren">${esc(l.mail)}</button>`;
+    const w = sicherUrl(l.web); if (w) h += `<a class="btn link small" href="${esc(w)}" target="_blank" rel="noopener">Website</a>`;
+    const q = sicherUrl(l.quelle); if (q) h += `<a class="btn link small" href="${esc(q)}" target="_blank" rel="noopener">Anzeige</a>`;
+    return h ? `<div class="btn-row">${h}</div>` : '<span class="muted">noch recherchieren</span>';
+  }
+  function mitStatus(l, status) {
+    const d = { id: l.id, status, hist: [...(l.hist || []), { d: today(), t: 'Status: ' + status }] };
+    if (L_WARTEN.includes(status)) { d.next = addDays(today(), 4); d.last = today(); }
+    if (status === 'Nachfassen') d.next = today();
+    if (L_ENDE.includes(status)) d.next = null;
+    return d;
+  }
+  async function leadSpeichern(d, msg) {
+    const r = await guard(() => DB.saveLead(d), msg); if (!r) return null;
+    S.leads = await DB.listLeads(); leadZaehler(); return r;
+  }
+  function leadZaehler() { const c = $('#navLeads'); if (!c) return; const n = S.leads.filter(leadFaellig).length; c.hidden = !n; c.textContent = n; }
+
+  function viewLeads() {
+    if (!S.vOk) {
+      $('#main').innerHTML = `<div class="head"><div><h1>Leads</h1><p class="sub">Akquise und Nachfassen.</p></div></div>
+        <p class="note">Der Vertrieb ist noch nicht eingerichtet. Bitte einmal <b>05_vertrieb_team.sql</b> im Supabase SQL Editor ausführen. Dabei werden auch die 45 Leads aus dem alten Lead-Tool übernommen.</p>`;
+      return;
+    }
+    S.lf = S.lf || { q: '', status: '', branche: '', land: '', ansicht: 'liste' };
+    const f = S.lf, n = s => S.leads.filter(l => l.status === s).length, faellig = S.leads.filter(leadFaellig);
+    const opt = (arr, cur, erst) => `<option value="">${erst}</option>` + arr.map(x => `<option ${x === cur ? 'selected' : ''}>${esc(x)}</option>`).join('');
+    $('#main').innerHTML = `
+      <div class="head"><div><h1>Leads</h1><p class="sub">Akquise, Nachfassen und Pipeline. Heute Fälliges steht oben.</p></div>
+        <button class="btn primary" data-lead-neu>Neuer Lead</button></div>
+      <div class="summary">
+        <div><span class="l">Leads</span><span class="v">${S.leads.filter(l => !L_ENDE.includes(l.status)).length}</span><span class="s">aktiv, ${S.leads.length} gesamt</span></div>
+        <div class="${faellig.length ? 'alert' : ''}"><span class="l">Heute nachfassen</span><span class="v">${faellig.length}</span><span class="s">${faellig.filter(l => l.next < today()).length} davon überfällig</span></div>
+        <div><span class="l">Termine & Angebote</span><span class="v">${n('Termin') + n('Angebot')}</span><span class="s">${n('Termin')} ${n('Termin') === 1 ? 'Termin' : 'Termine'} · ${n('Angebot')} ${n('Angebot') === 1 ? 'Angebot' : 'Angebote'}</span></div>
+        <div><span class="l">Gewonnen</span><span class="v ok">${n('Gewonnen')}</span><span class="s">${n('Verloren')} verloren</span></div>
+      </div>
+      ${faellig.length ? `<div class="panel faellig"><h2>Heute nachfassen</h2><div class="chips">${faellig.map(l => `<button class="chip" data-lead="${esc(l.id)}">${esc(l.name)} <small>${l.next < today() ? 'überfällig' : 'heute'}</small></button>`).join('')}</div></div>` : ''}
+      <div class="toolbar">
+        <input type="search" id="lQ" placeholder="Suchen: Name, Ort, Stelle …" aria-label="Leads durchsuchen" value="${esc(f.q)}">
+        <select id="lStatus" aria-label="Status">${opt(L_STATUS, f.status, 'Alle Status')}</select>
+        <select id="lBranche" aria-label="Branche">${opt(L_BRANCHEN, f.branche, 'Alle Branchen')}</select>
+        <select id="lLand" aria-label="Land">${opt(['Deutschland', 'Luxemburg'], f.land, 'Alle Länder')}</select>
+        <div class="seg">${[['liste', 'Liste'], ['pipeline', 'Pipeline']].map(([v, l]) => `<button data-lansicht="${v}" aria-pressed="${v === f.ansicht}">${l}</button>`).join('')}</div>
+      </div>
+      <div id="leadListe"></div>`;
+    leadListe();
+    const filt = () => { f.q = $('#lQ').value; f.status = $('#lStatus').value; f.branche = $('#lBranche').value; f.land = $('#lLand').value; leadListe(); };
+    ['#lQ', '#lStatus', '#lBranche', '#lLand'].forEach(s => $(s).addEventListener('input', filt));
+    $('#main').onclick = e => {
+      const a = e.target.closest('[data-lansicht]'); if (a) { f.ansicht = a.dataset.lansicht; return viewLeads(); }
+      if (e.target.closest('[data-lead-neu]')) return leadDlg(null);
+      const o = e.target.closest('[data-lead]'); if (o) return leadDlg(S.leads.find(l => l.id === o.dataset.lead));
+      const c = e.target.closest('[data-copy]');
+      if (c) navigator.clipboard.writeText(c.dataset.copy).then(() => toast('Kopiert: ' + c.dataset.copy)).catch(() => toast('Kopieren nicht möglich', true));
+    };
+    $('#main').onchange = async e => {
+      const s = e.target.closest('[data-lstatus]'); if (!s) return;
+      const l = S.leads.find(x => x.id === s.dataset.lstatus);
+      if (l && await leadSpeichern(mitStatus(l, s.value), 'Status: ' + s.value)) leadListe();
+    };
+  }
+  function leadListe() {
+    const box = $('#leadListe'); if (!box) return;
+    const L = leadsFiltern(), f = S.lf;
+    if (!L.length) { box.innerHTML = `<div class="table-wrap"><p class="empty">${S.leads.length ? 'Keine Leads für diesen Filter.' : 'Noch keine Leads. Mit „Neuer Lead“ den ersten anlegen.'}</p></div>`; return; }
+    if (f.ansicht === 'pipeline') {
+      box.innerHTML = `<div class="pipe">${L_STATUS.map(s => { const c = L.filter(l => l.status === s); return `<div class="pcol"><h3><span>${esc(s)}</span><span class="muted">${c.length}</span></h3>
+        ${c.map(l => `<button class="pcard ${leadFaellig(l) ? 'faellig' : ''}" data-lead="${esc(l.id)}"><b>${esc(l.name)}</b><small>${esc(l.branche || '')}${l.ort ? ' · ' + esc(l.ort.split(',')[0]) : ''}</small>${l.next ? `<small class="${leadFaellig(l) ? 'due' : ''}">nächster Schritt ${kurzDatum(l.next)}</small>` : ''}</button>`).join('')}</div>`; }).join('')}</div>`;
+      return;
+    }
+    box.innerHTML = `<div class="table-wrap"><table class="list leads"><thead><tr><th>Einrichtung</th><th>Branche</th><th class="hide-s">Stelle</th><th>Status</th><th>Nächster Schritt</th><th>Kontakt</th><th></th></tr></thead><tbody>
+      ${L.map(l => `<tr><td><b class="nm">${esc(l.name)}</b><br><span class="muted klein">${esc(l.ort || '')}${l.land === 'Luxemburg' ? ' · LU' : ''}</span></td>
+        <td><span class="tag">${esc(l.branche || '')}</span></td><td class="hide-s klein">${esc(l.stelle || '')}</td>
+        <td><select data-lstatus="${esc(l.id)}" aria-label="Status von ${esc(l.name)}">${L_STATUS.map(s => `<option ${s === l.status ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></td>
+        <td class="nowrap ${leadFaellig(l) ? 'due-txt' : ''}">${l.next ? kurzDatum(l.next) : '<span class="muted">–</span>'}</td>
+        <td>${leadKontakt(l)}</td><td><button class="btn small" data-lead="${esc(l.id)}">Öffnen</button></td></tr>`).join('')}
+      </tbody></table></div>`;
+  }
+  function leadDlg(l) {
+    const neu = !l; l = l || { status: 'Neu', land: 'Deutschland', branche: 'Physiotherapie', hist: [] };
+    const fld = (n, lab, cls = '', typ = 'text', ph = '') => `<label class="f ${cls}">${lab}<input name="${n}" type="${typ}" value="${esc(l[n] ?? '')}" ${ph ? `placeholder="${ph}"` : ''}></label>`;
+    const kunde = l.kunde_id && S.kunden.find(k => k.id === l.kunde_id);
+    openDlg(`<form id="lfm" class="dlg"><h2>${neu ? 'Neuer Lead' : esc(l.name)}</h2>
+      ${kunde ? `<p class="sub">Verknüpft mit Kunde ${esc(kundeName(kunde))}</p>` : ''}
+      <div class="grid2" style="margin-top:16px">
+        <label class="f span2">Einrichtung<input name="name" value="${esc(l.name || '')}" required></label>
+        <label class="f">Branche<select name="branche">${L_BRANCHEN.map(b => `<option ${b === l.branche ? 'selected' : ''}>${b}</option>`).join('')}</select></label>
+        <label class="f">Land<select name="land">${['Deutschland', 'Luxemburg'].map(b => `<option ${b === l.land ? 'selected' : ''}>${b}</option>`).join('')}</select></label>
+        ${fld('ort', 'Ort / Adresse', 'span2')}${fld('stelle', 'Offene Stelle')}${fld('ansprech', 'Ansprechpartner')}
+        ${fld('tel', 'Telefon')}${fld('mail', 'E-Mail', '', 'email')}
+        ${fld('web', 'Website', '', 'url', 'https://')}${fld('quelle', 'Quelle (Stellenanzeige)', '', 'url', 'https://')}
+        <label class="f">Status<select name="status">${L_STATUS.map(s => `<option ${s === l.status ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+        ${fld('next', 'Nächster Schritt am', '', 'date')}
+        <label class="f">Auftragswert geschätzt (€)<input name="wert" inputmode="decimal" value="${l.wert ? numIn(l.wert) : ''}" placeholder="optional"></label>
+        <label class="f span2">Notiz hinzufügen<textarea name="notiz" placeholder="z. B. Brief mit Video verschickt"></textarea></label>
+      </div>
+      <div class="verlauf">${(l.hist || []).slice().reverse().map(h => `<div><span class="muted">${kurzDatum(h.d)}</span> ${esc(h.t)}</div>`).join('') || '<span class="muted">Noch kein Verlauf.</span>'}</div>
+      <div class="actions spread">
+        <div class="btn-row">${neu ? '' : `<button type="button" class="btn danger" data-ld="del">Löschen</button>`}${!neu && !kunde ? `<button type="button" class="btn" data-ld="kunde">Als Kunde anlegen</button>` : ''}</div>
+        <div class="btn-row"><button type="button" class="btn" data-x>Abbrechen</button><button class="btn primary">Speichern</button></div>
+      </div></form>`);
+    const form = $('#lfm');
+    dlg.querySelector('[data-x]').onclick = closeDlg;
+    const datenAusForm = () => {
+      const fd = new FormData(form), d = {};
+      ['name', 'branche', 'land', 'ort', 'stelle', 'ansprech', 'tel', 'mail', 'web', 'quelle', 'status', 'next'].forEach(k => d[k] = String(fd.get(k) || '').trim());
+      d.next = d.next || null; d.wert = String(fd.get('wert') || '').trim() ? r2(num(fd.get('wert'))) : null;
+      const hist = [...(l.hist || [])];
+      if (neu) hist.push({ d: today(), t: 'Lead angelegt' });
+      if (!neu && l.status !== d.status) { hist.push({ d: today(), t: 'Status: ' + d.status }); if (L_WARTEN.includes(d.status) && d.next === (l.next || null)) d.next = addDays(today(), 4); if (L_ENDE.includes(d.status)) d.next = null; }
+      const n = String(fd.get('notiz') || '').trim(); if (n) hist.push({ d: today(), t: n });
+      d.hist = hist; if (!neu) d.id = l.id;
+      return d;
+    };
+    form.onsubmit = async e => {
+      e.preventDefault(); const d = datenAusForm(); if (!d.name) return toast('Bitte den Namen der Einrichtung angeben.', true);
+      if (await leadSpeichern(d, neu ? 'Lead angelegt' : 'Lead gespeichert')) { closeDlg(); go(S.view); }
+    };
+    const del = dlg.querySelector('[data-ld=del]');
+    if (del) del.onclick = async () => {
+      if (!await confirmDlg('Lead löschen?', `„${esc(l.name)}“ samt Verlauf wird endgültig gelöscht. Wenn es nur nicht klappt, besser den Status „Verloren“ wählen.`, 'Lead löschen', true)) return;
+      await guard(async () => { await DB.deleteLead(l.id); S.leads = await DB.listLeads(); leadZaehler(); go(S.view); }, 'Lead gelöscht');
+    };
+    const kb = dlg.querySelector('[data-ld=kunde]');
+    if (kb) kb.onclick = () => {
+      const d = datenAusForm(), teile = String(d.ort || '').split(',').map(x => x.trim());
+      const [vorname, ...rest] = String(d.ansprech || '').split(' ');
+      kundeDlg({ firma: d.name, ort: teile[0] || '', strasse: teile.slice(1).join(', '), land: d.land, email: d.mail, telefon: d.tel, vorname: rest.length ? vorname : '', nachname: rest.length ? rest.join(' ') : (vorname || ''), status: 'aktiv', notiz: 'Aus Lead übernommen' + (d.stelle ? ' · ' + d.stelle : '') },
+        async k => { d.kunde_id = k.id; d.hist.push({ d: today(), t: 'Als Kunde angelegt' }); await leadSpeichern(d, 'Kunde angelegt und mit dem Lead verknüpft'); go(S.view); });
+    };
+  }
+
+  /* ---------- Übersicht (Cockpit) ---------- */
+  function viewStart() {
+    const heute = today(), mVon = heute.slice(0, 8) + '01', mBis = monatsEnde(+heute.slice(0, 4), +heute.slice(5, 7) - 1);
+    const monat = MON[+heute.slice(5, 7) - 1];
+    const ein = summeZ(mVon, mBis), fix = r2(fixProMonat()), varia = summeA(mVon, mBis), ergebnis = r2(ein - fix - varia);
+    const offen = S.rechnungen.filter(r => r.typ === 'rechnung' && r.status === 'offen');
+    const offenSum = r2(offen.reduce((a, r) => a + offenBetrag(r), 0)), ue = offen.filter(r => status(r) === 'ueberfaellig');
+    const konten = aktiveKonten(), saldo = konten.reduce((a, k) => a + Number(k.saldo || 0), 0);
+    const faellig = S.leads.filter(leadFaellig), aktiv = S.leads.filter(l => !L_ENDE.includes(l.status));
+    const ich = S.team.find(t => (t.email || '').toLowerCase() === (aktuellerNutzer || '').toLowerCase());
+    const std = new Date().getHours(), gruss = std < 11 ? 'Guten Morgen' : std < 18 ? 'Hallo' : 'Guten Abend';
+    const datumLang = new Date().toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+
+    /* Heute zu tun */
+    const todo = [];
+    faellig.forEach(l => todo.push(`<button class="todo" data-lead="${esc(l.id)}"><span class="tag ${l.next < heute ? 'offen' : ''}">Nachfassen</span><span class="t">${esc(l.name)}<small>${esc(l.status)}${l.tel ? ' · ' + esc(l.tel) : ''}</small></span><span class="muted">${l.next < heute ? 'überfällig' : 'heute'}</span></button>`));
+    ue.forEach(r => todo.push(`<button class="todo" data-gehe="rechnungen"><span class="tag offen">Rechnung</span><span class="t">${esc(r.nummer)} · ${esc(kundeName(r.kunde_snapshot))}<small>fällig seit ${dDE(faelligAm(r))}</small></span><b>${eur(offenBetrag(r))}</b></button>`));
+    const nBank = offeneUmsaetze().filter(u => u.buchungsdatum >= heute.slice(0, 4) + '-01-01').length;
+    if (nBank) todo.push(`<button class="todo" data-gehe="bank"><span class="tag">Bank</span><span class="t">${nBank} ${nBank === 1 ? 'Umsatz' : 'Umsätze'} zuordnen</span><span class="muted">→</span></button>`);
+    if (S.belegNeu.length) todo.push(`<button class="todo" data-beleg-pruefen><span class="tag">Belege</span><span class="t">${S.belegNeu.length} ${S.belegNeu.length === 1 ? 'neuer Beleg' : 'neue Belege'} prüfen</span><span class="muted">→</span></button>`);
+
+    /* Pipeline */
+    const pStatus = L_STATUS.filter(s => !L_ENDE.includes(s)), pMax = Math.max(1, ...pStatus.map(s => S.leads.filter(l => l.status === s).length));
+    const gewonnenJahr = S.leads.filter(l => l.status === 'Gewonnen' && (l.hist || []).some(h => h.t === 'Status: Gewonnen' && String(h.d).startsWith(heute.slice(0, 4)))).length;
+    const pipeWert = r2(aktiv.reduce((a, l) => a + Number(l.wert || 0), 0));
+
+    $('#main').innerHTML = `
+      <div class="head"><div><h1>${gruss}${ich ? ', ' + esc(ich.name) : ''}</h1><p class="sub">${esc(datumLang)}</p></div>
+        <div class="btn-row"><button class="btn" data-lead-neu>Neuer Lead</button><button class="btn" data-aus-neu>Ausgabe erfassen</button><button class="btn primary" data-gehe="neu">Neue Rechnung</button></div></div>
+      <div class="summary">
+        ${konten.length ? `<div><span class="l">Kontostand</span><span class="v">${eur(saldo)}</span><span class="s">${konten[0].saldo_datum ? 'Stand ' + whenTxt(konten[0].saldo_datum) : ''}</span></div>`
+          : `<div><span class="l">Eingegangen im ${monat}</span><span class="v">${eur(ein)}</span><span class="s">Bank noch nicht verbunden</span></div>`}
+        <div class="${ergebnis < 0 ? 'alert' : ''}"><span class="l">Ergebnis ${monat}</span><span class="v ${ergebnis >= 0 ? 'ok' : ''}">${ergebnis < 0 ? '− ' : ''}${eur(Math.abs(ergebnis))}</span><span class="s">${eur(ein)} rein · ${eur(fix + varia)} Kosten</span></div>
+        <div class="${ue.length ? 'alert' : ''}"><span class="l">Offene Rechnungen</span><span class="v">${eur(offenSum)}</span><span class="s">${offen.length} offen${ue.length ? ` · ${ue.length} überfällig` : ''}</span></div>
+        <div class="${faellig.length ? 'alert' : ''}"><span class="l">Vertrieb</span><span class="v">${faellig.length}</span><span class="s">heute nachfassen · ${aktiv.length} Leads aktiv</span></div>
+      </div>
+      <div class="cockpit">
+        <div class="panel"><div class="chart-head"><h2>Heute zu tun</h2><span class="muted">${todo.length || ''}</span></div>
+          ${todo.length ? `<div class="todos">${todo.slice(0, S.ui.todoAlle ? 99 : 8).join('')}</div>${todo.length > 8 ? `<button class="btn link small more" data-toggle="todoAlle">${S.ui.todoAlle ? 'Weniger anzeigen' : `Alle ${todo.length} anzeigen`}</button>` : ''}`
+            : '<p class="empty small">Nichts fällig. Gute Zeit für Akquise.</p>'}
+        </div>
+        <div class="stack">
+          <div class="panel"><div class="chart-head"><h2>Pipeline</h2><button class="btn link small" data-gehe="leads">Leads öffnen →</button></div>
+            ${S.vOk ? `<div class="pbars">${pStatus.map(s => { const n = S.leads.filter(l => l.status === s).length; return `<div><span>${esc(s)}</span><i><b style="width:${n / pMax * 100}%"></b></i><span class="num">${n}</span></div>`; }).join('')}</div>
+            <p class="hint" style="margin:10px 0 0">${gewonnenJahr} gewonnen in ${heute.slice(0, 4)}${pipeWert ? ' · geschätzter Wert offener Leads ' + eur(pipeWert) : ''}</p>` : '<p class="hint">Vertrieb noch nicht eingerichtet (05-SQL).</p>'}
+          </div>
+          <div class="panel"><div class="chart-head"><h2>${monat} in Zahlen</h2><button class="btn link small" data-gehe="finanzen">Finanzen öffnen →</button></div>
+            <div class="mbars">${[['Eingegangen', ein, 'b'], ['Fixkosten', fix, 'g'], ['Variable Ausgaben', varia, 'a']].map(([l, v, c]) => `<div><span>${l}</span><i><b class="${c}" style="width:${Math.min(100, v / Math.max(1, ein, fix + varia) * 100)}%"></b></i><span class="num">${eur(v)}</span></div>`).join('')}</div>
+          </div>
+        </div>
+      </div>`;
+    $('#main').onclick = e => {
+      const g = e.target.closest('[data-gehe]'); if (g) return go(g.dataset.gehe);
+      if (e.target.closest('[data-lead-neu]')) return leadDlg(null);
+      const l = e.target.closest('[data-lead]'); if (l) return leadDlg(S.leads.find(x => x.id === l.dataset.lead));
+      if (e.target.closest('[data-aus-neu]')) return ausgabeDlg(null, viewStart);
+      const tg = e.target.closest('[data-toggle]'); if (tg) { S.ui[tg.dataset.toggle] = !S.ui[tg.dataset.toggle]; return viewStart(); }
+    };
+  }
+  const faelligAm = r => faellig(r);
+
+  /* ---------- Team & Kapazität (Einstellungen) ---------- */
+  function teamPanel() {
+    if (!S.vOk) return `<h2>Team & Kapazität</h2><p class="note" style="margin:0">Noch nicht eingerichtet. Bitte einmal <b>05_vertrieb_team.sql</b> im Supabase SQL Editor ausführen.</p>`;
+    return `<h2>Team & Kapazität</h2>
+      <p class="hint">Wie viele Stunden pro Woche jeder gerade für Mediawo hat. Jederzeit änderbar; die Kapazitätsplanung rechnet damit. Der Ziel-Stundensatz ist die Messlatte für die Rentabilität eurer Projekte.</p>
+      <form id="teamF" class="grid2">
+        ${S.team.map(t => `<label class="f">${esc(t.name)}: Stunden pro Woche<input name="t_${t.id}" type="number" min="0" max="80" step="0.5" value="${Number(t.stunden_woche) || 0}"></label>`).join('')}
+        <label class="f">Ziel-Stundensatz in €<input name="ziel" inputmode="decimal" value="${numIn(S.firma.ziel_stundensatz ?? 30)}"></label>
+        <div class="f" style="align-self:end"><button class="btn primary">Speichern</button></div>
+      </form>`;
+  }
+  document.addEventListener('submit', async e => {
+    if (e.target.id !== 'teamF') return;
+    e.preventDefault(); const fd = new FormData(e.target);
+    await guard(async () => {
+      for (const t of S.team) { const v = num(fd.get('t_' + t.id)); if (v !== Number(t.stunden_woche)) await DB.saveTeam({ id: t.id, stunden_woche: v }); }
+      const z = r2(num(fd.get('ziel'))); if (z !== Number(S.firma.ziel_stundensatz)) { await DB.saveFirma({ ziel_stundensatz: z }); S.firma = await DB.getFirma(); }
+      S.team = await DB.listTeam();
+    }, 'Team gespeichert');
+  });
 
   /* ---------- Fixkosten & Abos ---------- */
   const INTERVALLE = [['monatlich', 'Monatlich'], ['quartalsweise', 'Vierteljährlich'], ['jährlich', 'Jährlich']];

@@ -327,3 +327,73 @@ dialog.wide:has(.beleg-grid){width:min(1100px,calc(100vw - 32px))}
 .belegfeld input[type=file]{height:auto;padding:8px 0;border:0;background:none}
 @media (max-width:1100px){.cards3{grid-template-columns:1fr 1fr}.cards3>:last-child{grid-column:1/-1}}
 @media (max-width:760px){.cards3{grid-template-columns:1fr}.panel.grenze{grid-template-columns:1fr;gap:8px}.beleg-grid{grid-template-columns:1fr}.beleg-vorschau{height:40vh}}
+
+/* Bank */
+.bankchip{all:unset;box-sizing:border-box;cursor:pointer;display:grid;grid-template-columns:auto auto;column-gap:10px;align-items:baseline;padding:6px 14px;border:1px solid var(--line);border-radius:10px;background:var(--surface);margin-right:auto}
+.bankchip span{color:var(--muted);font-size:12.5px;font-weight:500}
+.bankchip b{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums}
+.bankchip small{grid-column:1/-1;color:var(--muted);font-size:11.5px}
+.bankchip.warn{border-color:var(--brand-line);background:var(--brand-wash)}
+.bankchip.warn small{color:var(--brand-text)}
+.bankchip:hover{border-color:var(--muted)}
+.bankchip:focus-visible{outline:2px solid var(--brand)}
+.ptool{gap:12px}
+.tag{display:inline-block;font-size:12px;padding:2px 9px;border-radius:10px;background:var(--hover);color:var(--muted);white-space:nowrap}
+.tag.offen{background:var(--brand-wash);color:var(--brand-text);font-weight:500}
+.klein{font-size:12.5px}
+dialog .zweck{background:var(--hover);border-radius:8px;padding:10px 12px;font-size:13px;margin:12px 0 0;word-break:break-word}
+.wahl{display:flex;flex-direction:column;gap:8px;margin-top:6px}
+.wahl h3{margin:14px 0 2px;font-size:13px;color:var(--muted);font-weight:600}
+.wahl-btn{all:unset;box-sizing:border-box;cursor:pointer;display:flex;justify-content:space-between;gap:12px;align-items:center;padding:10px 14px;border:1px solid var(--line);border-radius:10px;background:var(--raised);font-size:14px}
+.wahl-btn span:last-child{color:var(--muted);font-size:12.5px;text-align:right}
+.wahl-btn:hover{border-color:var(--muted)}
+.wahl-btn:focus-visible{outline:2px solid var(--brand)}
+.wahl-btn[disabled]{opacity:.6;pointer-events:none}
+.wahl select{width:100%}
+@media (max-width:760px){.bankchip{margin-right:0;width:100%}}
+
+/* Navigation in Bereichen */
+.nav-gruppe{font-size:11.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:16px 12px 4px;opacity:.8}
+.nav-gruppe:empty{padding:8px 0 0}
+
+/* Cockpit */
+.cockpit{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:16px;align-items:start}
+.cockpit .chart-head{margin-bottom:10px;align-items:baseline}
+.todos{display:flex;flex-direction:column}
+.todo{all:unset;box-sizing:border-box;cursor:pointer;display:grid;grid-template-columns:96px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 6px;border-top:1px solid var(--line);border-radius:6px}
+.todo:hover{background:var(--hover)}
+.todo:focus-visible{outline:2px solid var(--brand)}
+.todo .tag{justify-self:start}
+.todo .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.todo .t small{display:block;color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis}
+.todo b{font-weight:600;font-variant-numeric:tabular-nums}
+.pbars,.mbars{display:flex;flex-direction:column;gap:9px}
+.pbars>div,.mbars>div{display:grid;grid-template-columns:130px minmax(0,1fr) 86px;gap:12px;align-items:center;font-size:13.5px}
+.pbars i,.mbars i{display:block;height:8px;background:var(--hover);border-radius:4px;overflow:hidden}
+.pbars b,.mbars b{display:block;height:100%;border-radius:4px;background:var(--chart)}
+.mbars b.g{background:var(--muted)}.mbars b.a{background:var(--chart2)}
+.pbars .num,.mbars .num{text-align:right;font-variant-numeric:tabular-nums}
+
+/* Leads */
+.panel.faellig{margin-bottom:16px;border-left:3px solid var(--brand)}
+.panel.faellig h2{margin-bottom:10px}
+.chip small{color:var(--brand-text);font-weight:600;margin-left:6px}
+.due-txt{color:var(--brand-text);font-weight:600}
+table.leads td{height:auto;vertical-align:top;padding-top:14px;padding-bottom:14px}
+table.leads select{min-width:150px}
+table.leads .btn-row{gap:6px}
+.nm{font-weight:600}
+.pipe{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(210px,1fr);gap:12px;overflow-x:auto;padding-bottom:8px}
+.pcol{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px;min-height:140px;display:flex;flex-direction:column;gap:8px}
+.pcol h3{margin:0 0 4px;display:flex;justify-content:space-between;font-size:13.5px}
+.pcard{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;gap:2px;background:var(--raised);border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:13.5px}
+.pcard:hover{border-color:var(--muted)}
+.pcard:focus-visible{outline:2px solid var(--brand)}
+.pcard.faellig{border-left:3px solid var(--brand)}
+.pcard small{color:var(--muted);font-size:12px}
+.pcard small.due{color:var(--brand-text);font-weight:600}
+dialog .verlauf{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);font-size:13px;max-height:140px;overflow:auto;display:flex;flex-direction:column;gap:4px}
+dialog .actions.spread{justify-content:space-between}
+@media (max-width:1100px){.cockpit{grid-template-columns:1fr}}
+@media (max-width:760px){.hide-s{display:none}.todo{grid-template-columns:84px minmax(0,1fr) auto}.pbars>div,.mbars>div{grid-template-columns:100px minmax(0,1fr) 76px}}
+.panel.faellig .chips{margin:0}
