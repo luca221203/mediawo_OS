@@ -1450,6 +1450,10 @@
   const L_STATUS = ['Neu', 'Kontaktiert', 'Warte auf Antwort', 'Nachfassen', 'Termin', 'Angebot', 'Gewonnen', 'Verloren'];
   const L_BRANCHEN = ['Physiotherapie', 'Ergotherapie', 'Zahnarzt', 'Arztpraxis', 'Ambulante Pflege', 'Pflegeheim', 'Sozialwesen', 'Sonstiges'];
   const L_WARTEN = ['Kontaktiert', 'Warte auf Antwort'];
+  const L_LEISTUNGEN = ['Social Recruiting', 'Social Media', 'Webdesign', 'Imagefilm', 'Branding & Print'];
+  const leistungen = () => [...new Set([...L_LEISTUNGEN, ...S.leads.map(l => l.leistung).filter(Boolean)])];
+  const lfLeistung = () => { if (!S.lf) return 'alle'; return S.lf.leistung || 'alle'; };
+  const leadsDerLeistung = () => lfLeistung() === 'alle' ? S.leads : S.leads.filter(l => (l.leistung || '') === lfLeistung());
   const L_ENDE = ['Gewonnen', 'Verloren'];
   const leadFaellig = l => l.next && l.next <= today() && !L_ENDE.includes(l.status);
   const sicherUrl = u => /^https:\/\//i.test(u || '') ? u : '';
@@ -1457,7 +1461,7 @@
 
   function leadsFiltern() {
     const f = S.lf, q = (f.q || '').toLowerCase();
-    return S.leads.filter(l => (!f.status || l.status === f.status) && (!f.branche || l.branche === f.branche) && (!f.land || l.land === f.land) &&
+    return leadsDerLeistung().filter(l => (!f.status || l.status === f.status) && (!f.branche || l.branche === f.branche) && (!f.land || l.land === f.land) &&
       (!q || [l.name, l.ort, l.stelle, l.ansprech].join(' ').toLowerCase().includes(q)))
       .sort((a, b) => (leadFaellig(b) - leadFaellig(a)) || ((a.next || '9') > (b.next || '9') ? 1 : (a.next || '9') < (b.next || '9') ? -1 : 0) || String(a.name).localeCompare(b.name));
   }
@@ -1488,23 +1492,27 @@
         <p class="note">Der Vertrieb ist noch nicht eingerichtet. Bitte einmal <b>05_vertrieb_team.sql</b> im Supabase SQL Editor ausführen. Dabei werden auch die 45 Leads aus dem alten Lead-Tool übernommen.</p>`;
       return;
     }
-    S.lf = S.lf || { q: '', status: '', branche: '', land: '', ansicht: 'liste' };
-    const f = S.lf, n = s => S.leads.filter(l => l.status === s).length, faellig = S.leads.filter(leadFaellig);
+    if (!S.lf) { let gemerkt = null; try { gemerkt = localStorage.getItem('mw-leistung'); } catch (e) { } S.lf = { q: '', status: '', branche: '', land: '', ansicht: 'liste', leistung: gemerkt || 'Social Recruiting' }; }
+    const f = S.lf, LL = leadsDerLeistung(), n = s => LL.filter(l => l.status === s).length, faellig = LL.filter(leadFaellig);
+    const branchenHier = [...new Set(LL.map(l => l.branche).filter(Boolean))].sort();
     const opt = (arr, cur, erst) => `<option value="">${erst}</option>` + arr.map(x => `<option ${x === cur ? 'selected' : ''}>${esc(x)}</option>`).join('');
     $('#main').innerHTML = `
       <div class="head"><div><h1>Leads</h1><p class="sub">Akquise, Nachfassen und Pipeline. Heute Fälliges steht oben.</p></div>
         <button class="btn primary" data-lead-neu>Neuer Lead</button></div>
+      <div class="leistungswahl"><span class="muted">Vertrieb für</span>
+        <div class="chips">${leistungen().map(x => { const c = S.leads.filter(l => l.leistung === x && !L_ENDE.includes(l.status)).length; return `<button class="chip" data-lleistung="${esc(x)}" aria-pressed="${x === f.leistung}">${esc(x)}${c ? ` · ${c}` : ''}</button>`; }).join('')}
+          <button class="chip" data-lleistung="alle" aria-pressed="${f.leistung === 'alle'}">Alle</button></div></div>
       <div class="summary">
-        <div><span class="l">Leads</span><span class="v">${S.leads.filter(l => !L_ENDE.includes(l.status)).length}</span><span class="s">aktiv, ${S.leads.length} gesamt</span></div>
+        <div><span class="l">Leads</span><span class="v">${LL.filter(l => !L_ENDE.includes(l.status)).length}</span><span class="s">aktiv, ${LL.length} gesamt</span></div>
         <div class="${faellig.length ? 'alert' : ''}"><span class="l">Heute nachfassen</span><span class="v">${faellig.length}</span><span class="s">${faellig.filter(l => l.next < today()).length} davon überfällig</span></div>
         <div><span class="l">Termine & Angebote</span><span class="v">${n('Termin') + n('Angebot')}</span><span class="s">${n('Termin')} ${n('Termin') === 1 ? 'Termin' : 'Termine'} · ${n('Angebot')} ${n('Angebot') === 1 ? 'Angebot' : 'Angebote'}</span></div>
         <div><span class="l">Gewonnen</span><span class="v ok">${n('Gewonnen')}</span><span class="s">${n('Verloren')} verloren</span></div>
       </div>
       ${faellig.length ? `<div class="panel faellig"><h2>Heute nachfassen</h2><div class="chips">${faellig.map(l => `<button class="chip" data-lead="${esc(l.id)}">${esc(l.name)} <small>${l.next < today() ? 'überfällig' : 'heute'}</small></button>`).join('')}</div></div>` : ''}
       <div class="toolbar">
-        <input type="search" id="lQ" placeholder="Suchen: Name, Ort, Stelle …" aria-label="Leads durchsuchen" value="${esc(f.q)}">
+        <input type="search" id="lQ" placeholder="Suchen: Name, Ort, Ansprechpartner …" aria-label="Leads durchsuchen" value="${esc(f.q)}">
         <select id="lStatus" aria-label="Status">${opt(L_STATUS, f.status, 'Alle Status')}</select>
-        <select id="lBranche" aria-label="Branche">${opt(L_BRANCHEN, f.branche, 'Alle Branchen')}</select>
+        <select id="lBranche" aria-label="Branche">${opt(branchenHier, f.branche, 'Alle Branchen')}</select>
         <select id="lLand" aria-label="Land">${opt(['Deutschland', 'Luxemburg'], f.land, 'Alle Länder')}</select>
         <div class="seg">${[['liste', 'Liste'], ['pipeline', 'Pipeline']].map(([v, l]) => `<button data-lansicht="${v}" aria-pressed="${v === f.ansicht}">${l}</button>`).join('')}</div>
       </div>
@@ -1514,6 +1522,7 @@
     ['#lQ', '#lStatus', '#lBranche', '#lLand'].forEach(s => $(s).addEventListener('input', filt));
     $('#main').onclick = e => {
       const a = e.target.closest('[data-lansicht]'); if (a) { f.ansicht = a.dataset.lansicht; return viewLeads(); }
+      const lw = e.target.closest('[data-lleistung]'); if (lw) { f.leistung = lw.dataset.lleistung; f.branche = ''; f.status = ''; try { localStorage.setItem('mw-leistung', f.leistung); } catch (e2) { } return viewLeads(); }
       if (e.target.closest('[data-lead-neu]')) return leadDlg(null);
       const o = e.target.closest('[data-lead]'); if (o) return leadDlg(S.leads.find(l => l.id === o.dataset.lead));
       const c = e.target.closest('[data-copy]');
@@ -1534,25 +1543,28 @@
         ${c.map(l => `<button class="pcard ${leadFaellig(l) ? 'faellig' : ''}" data-lead="${esc(l.id)}"><b>${esc(l.name)}</b><small>${esc(l.branche || '')}${l.ort ? ' · ' + esc(l.ort.split(',')[0]) : ''}</small>${l.next ? `<small class="${leadFaellig(l) ? 'due' : ''}">nächster Schritt ${kurzDatum(l.next)}</small>` : ''}</button>`).join('')}</div>`; }).join('')}</div>`;
       return;
     }
-    box.innerHTML = `<div class="table-wrap"><table class="list leads"><thead><tr><th>Einrichtung</th><th>Branche</th><th class="hide-s">Stelle</th><th>Status</th><th>Nächster Schritt</th><th>Kontakt</th><th></th></tr></thead><tbody>
+    const zeigeLeistung = f.leistung === 'alle';
+    box.innerHTML = `<div class="table-wrap"><table class="list leads"><thead><tr><th>Einrichtung</th><th>${zeigeLeistung ? 'Leistung · ' : ''}Branche</th><th class="hide-s">${f.leistung === 'Social Recruiting' ? 'Stelle' : 'Stelle / Bedarf'}</th><th>Status</th><th>Nächster Schritt</th><th>Kontakt</th><th></th></tr></thead><tbody>
       ${L.map(l => `<tr><td><b class="nm">${esc(l.name)}</b><br><span class="muted klein">${esc(l.ort || '')}${l.land === 'Luxemburg' ? ' · LU' : ''}</span></td>
-        <td><span class="tag">${esc(l.branche || '')}</span></td><td class="hide-s klein">${esc(l.stelle || '')}</td>
+        <td>${zeigeLeistung && l.leistung ? `<span class="tag offen">${esc(l.leistung)}</span> ` : ''}<span class="tag">${esc(l.branche || '')}</span></td><td class="hide-s klein">${esc(l.stelle || '')}</td>
         <td><select data-lstatus="${esc(l.id)}" aria-label="Status von ${esc(l.name)}">${L_STATUS.map(s => `<option ${s === l.status ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></td>
         <td class="nowrap ${leadFaellig(l) ? 'due-txt' : ''}">${l.next ? kurzDatum(l.next) : '<span class="muted">–</span>'}</td>
         <td>${leadKontakt(l)}</td><td><button class="btn small" data-lead="${esc(l.id)}">Öffnen</button></td></tr>`).join('')}
       </tbody></table></div>`;
   }
   function leadDlg(l) {
-    const neu = !l; l = l || { status: 'Neu', land: 'Deutschland', branche: 'Physiotherapie', hist: [] };
+    const neu = !l; l = l || { status: 'Neu', land: 'Deutschland', branche: '', leistung: lfLeistung() !== 'alle' ? lfLeistung() : 'Social Recruiting', hist: [] };
+    const brVorschlag = [...new Set([...(l.leistung === 'Social Recruiting' ? L_BRANCHEN : []), ...S.leads.filter(x => x.leistung === l.leistung).map(x => x.branche).filter(Boolean)])];
     const fld = (n, lab, cls = '', typ = 'text', ph = '') => `<label class="f ${cls}">${lab}<input name="${n}" type="${typ}" value="${esc(l[n] ?? '')}" ${ph ? `placeholder="${ph}"` : ''}></label>`;
     const kunde = l.kunde_id && S.kunden.find(k => k.id === l.kunde_id);
     openDlg(`<form id="lfm" class="dlg"><h2>${neu ? 'Neuer Lead' : esc(l.name)}</h2>
       ${kunde ? `<p class="sub">Verknüpft mit Kunde ${esc(kundeName(kunde))}</p>` : ''}
       <div class="grid2" style="margin-top:16px">
         <label class="f span2">Einrichtung<input name="name" value="${esc(l.name || '')}" required></label>
-        <label class="f">Branche<select name="branche">${L_BRANCHEN.map(b => `<option ${b === l.branche ? 'selected' : ''}>${b}</option>`).join('')}</select></label>
+        <label class="f">Leistung<input name="leistung" list="lLeistungen" value="${esc(l.leistung || '')}" required><datalist id="lLeistungen">${leistungen().map(x => `<option value="${esc(x)}">`).join('')}</datalist></label>
+        <label class="f">Branche<input name="branche" list="lBranchen" value="${esc(l.branche || '')}" placeholder="z. B. Zahnarzt, Gastronomie"><datalist id="lBranchen">${brVorschlag.map(x => `<option value="${esc(x)}">`).join('')}</datalist></label>
         <label class="f">Land<select name="land">${['Deutschland', 'Luxemburg'].map(b => `<option ${b === l.land ? 'selected' : ''}>${b}</option>`).join('')}</select></label>
-        ${fld('ort', 'Ort / Adresse', 'span2')}${fld('stelle', 'Offene Stelle')}${fld('ansprech', 'Ansprechpartner')}
+        ${fld('ort', 'Ort / Adresse', 'span2')}${fld('stelle', l.leistung === 'Social Recruiting' ? 'Offene Stelle' : 'Bedarf / Anlass')}${fld('ansprech', 'Ansprechpartner')}
         ${fld('tel', 'Telefon')}${fld('mail', 'E-Mail', '', 'email')}
         ${fld('web', 'Website', '', 'url', 'https://')}${fld('quelle', 'Quelle (Stellenanzeige)', '', 'url', 'https://')}
         <label class="f">Status<select name="status">${L_STATUS.map(s => `<option ${s === l.status ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
@@ -1569,7 +1581,7 @@
     dlg.querySelector('[data-x]').onclick = closeDlg;
     const datenAusForm = () => {
       const fd = new FormData(form), d = {};
-      ['name', 'branche', 'land', 'ort', 'stelle', 'ansprech', 'tel', 'mail', 'web', 'quelle', 'status', 'next'].forEach(k => d[k] = String(fd.get(k) || '').trim());
+      ['name', 'leistung', 'branche', 'land', 'ort', 'stelle', 'ansprech', 'tel', 'mail', 'web', 'quelle', 'status', 'next'].forEach(k => d[k] = String(fd.get(k) || '').trim());
       d.next = d.next || null; d.wert = String(fd.get('wert') || '').trim() ? r2(num(fd.get('wert'))) : null;
       const hist = [...(l.hist || [])];
       if (neu) hist.push({ d: today(), t: 'Lead angelegt' });

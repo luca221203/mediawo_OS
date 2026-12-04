@@ -411,3 +411,9 @@ dialog .actions.spread{justify-content:space-between}
 .nav-ordner.offen .nav-inhalt{display:flex}
 .nav-inhalt button{height:36px;font-size:14px}
 @media (prefers-reduced-motion:reduce){.nav-kopf .pfeil{transition:none}}
+
+/* Leads: Leistung als oberster Filter */
+.leistungswahl{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:-8px 0 20px}
+.leistungswahl>.muted{font-size:13px;font-weight:600}
+.leistungswahl .chips{margin:0}
+.leistungswahl .chip{height:36px;font-size:13.5px;padding:0 14px}
