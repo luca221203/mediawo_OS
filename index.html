@@ -10,7 +10,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="img/icon.png">
 <meta name="theme-color" content="#171514">
-<link rel="stylesheet" href="css/app.css?v=15">
+<link rel="stylesheet" href="css/app.css?v=16">
 </head>
 <body>
 
@@ -44,6 +44,7 @@
         <button class="nav-kopf" data-ordner-toggle="buchhaltung" aria-expanded="false"><svg class="pfeil" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2.5 7.5 6 4 9.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Buchhaltung</span><i class="punkt" aria-hidden="true"></i></button>
         <div class="nav-inhalt">
           <button data-view="finanzen">Finanzen</button>
+          <button data-view="neu">Neue Rechnung</button>
           <button data-view="rechnungen">Rechnungen <span class="count" id="navOverdue" hidden></span></button>
           <button data-view="ausgaben">Ausgaben <span class="count soft" id="navBelege" hidden></span></button>
           <button data-view="bank">Bank <span class="count soft" id="navBank" hidden></span></button>
@@ -62,7 +63,6 @@
           <button data-view="e_darst">Darstellung</button>
         </div>
       </div>
-      <button data-view="neu" class="new">Neue Rechnung</button>
     </nav>
     <div class="ablage" id="ablageBox"></div>
     <div class="user"><span id="userMail"></span>
@@ -75,15 +75,15 @@
 <dialog id="dlg"></dialog>
 <div id="toast" role="status"></div>
 
-<script src="vendor/supabase.js?v=15"></script>
-<script src="vendor/jspdf.umd.min.js?v=15"></script>
-<script src="vendor/pdf-fonts.js?v=15"></script>
-<script src="js/config.js?v=15"></script>
-<script src="js/db.js?v=15"></script>
-<script src="js/doc.js?v=15"></script>
-<script src="js/pdf.js?v=15"></script>
-<script src="js/ablage.js?v=15"></script>
-<script src="js/belege.js?v=15"></script>
-<script src="js/app.js?v=15"></script>
+<script src="vendor/supabase.js?v=16"></script>
+<script src="vendor/jspdf.umd.min.js?v=16"></script>
+<script src="vendor/pdf-fonts.js?v=16"></script>
+<script src="js/config.js?v=16"></script>
+<script src="js/db.js?v=16"></script>
+<script src="js/doc.js?v=16"></script>
+<script src="js/pdf.js?v=16"></script>
+<script src="js/ablage.js?v=16"></script>
+<script src="js/belege.js?v=16"></script>
+<script src="js/app.js?v=16"></script>
 </body>
 </html>
