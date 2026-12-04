@@ -77,6 +77,7 @@
     await bankLaden();
     try { [S.leads, S.team] = await Promise.all([DB.listLeads(), DB.listTeam()]); S.vOk = true; } catch (e) { console.warn('Vertrieb', e); S.vOk = false; S.leads = []; S.team = []; }
     leadZaehler();
+    await tmLaden();
     try { [S.zahlungen, S.fixkosten] = await Promise.all([DB.listZahlungen(), DB.listFixkosten()]); S.zOk = true; }
     catch (e) {
       console.warn('Zahlungen/Fixkosten', e); S.zOk = false; S.fixkosten = [];
@@ -300,7 +301,7 @@
     const ue = S.rechnungen.filter(r => status(r) === 'ueberfaellig').length;
     const c = $('#navOverdue'); c.hidden = !ue; c.textContent = ue;
     $('#main').onclick = null; $('#main').oninput = null; $('#main').onchange = null;
-    ({ start: viewStart, finanzen: viewFinanzen, leads: viewLeads, rechnungen: viewRechnungen, neu: viewNeu, kunden: viewKunden, leistungen: viewLeistungen, ausgaben: viewAusgaben, bank: viewBank, einstellungen: viewFirma, e_firma: viewFirma, e_fix: viewFirma, e_team: viewFirma, e_bank: viewFirma, e_ablage: viewFirma, e_darst: viewFirma })[v]();
+    ({ start: viewStart, finanzen: viewFinanzen, leads: viewLeads, projekte: viewProjekte, zeiten: viewZeiten, kapazitaet: viewKapazitaet, rentabilitaet: viewRentabilitaet, rechnungen: viewRechnungen, neu: viewNeu, kunden: viewKunden, leistungen: viewLeistungen, ausgaben: viewAusgaben, bank: viewBank, einstellungen: viewFirma, e_firma: viewFirma, e_fix: viewFirma, e_team: viewFirma, e_bank: viewFirma, e_ablage: viewFirma, e_darst: viewFirma })[v]();
     $('#main').focus({ preventScroll: true }); window.scrollTo(0, 0);
   }
 
@@ -1608,6 +1609,270 @@
     };
   }
 
+  /* ---------- Projekte & Zeit (Daten aus dem Task-Manager „TM“) ---------- */
+  const TM_URL = 'https://luca221203.github.io/lw/';
+  const P_STATUS = ['Anfrage', 'In Arbeit', 'Abnahme', 'Abgerechnet', 'Pausiert'];
+  const P_AKTIV = ['Anfrage', 'In Arbeit', 'Abnahme'];
+  const p2 = n => String(n).padStart(2, '0');
+  const lokalTag = ts => { const d = new Date(ts); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); };
+  const dauer = z => Math.max(0, ((z.ende ? new Date(z.ende) : new Date()) - new Date(z.start)) / 3.6e6);
+  const std = n => { const v = Math.round(n * 10) / 10; return (v % 1 ? v.toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : String(v)) + ' h'; };
+  const euroH = v => v == null || !isFinite(v) ? '–' : Math.round(v).toLocaleString('de-DE') + ' €/h';
+
+  async function tmLaden() {
+    try {
+      const [tm, pinfo, rprojekt, kapa] = await Promise.all([DB.listTM(), DB.listProjektInfo(), DB.listRechnungProjekt(), DB.listKapazitaet()]);
+      Object.assign(S, { tm, pinfo, rprojekt, kapa, tmOk: true });
+    } catch (e) { console.warn('TM', e); S.tmOk = false; S.tm = { quests: [], ordner: [], tasks: [], zeiten: [], profile: [] }; S.pinfo = []; S.rprojekt = []; S.kapa = []; }
+    try {
+      if (!S.ich) S.ich = await DB.nutzerId();
+      const t = S.team.find(x => (x.email || '').toLowerCase() === (aktuellerNutzer || '').toLowerCase());
+      if (t && S.ich && !t.user_id) { await DB.saveTeam({ id: t.id, user_id: S.ich }); t.user_id = S.ich; }
+    } catch (e) { console.warn('Team-Verknüpfung', e); }
+  }
+  const ordnerVon = id => S.tm.ordner.find(o => o.id === id);
+  const kundeVonOrdner = o => { while (o) { if (o.kunde_id) return S.kunden.find(k => k.id === o.kunde_id) || null; o = ordnerVon(o.eltern_id); } return null; };
+  const person = uid => { const t = S.team.find(x => x.user_id === uid); if (t) return t.name; const p = S.tm.profile.find(x => x.id === uid); return p ? p.name : 'Unbekannt'; };
+  const pinfo = id => S.pinfo.find(x => x.ordner_id === id) || { ordner_id: id, status: 'In Arbeit' };
+  const zeitenVonTasks = ids => { const set = new Set(ids); return S.tm.zeiten.filter(z => set.has(z.task_id)); };
+  const stundenSumme = zs => zs.reduce((a, z) => a + dauer(z), 0);
+
+  /* Alle Projekte mit Kennzahlen */
+  function projekte(mitArchiv) {
+    return S.tm.ordner.filter(o => o.art === 'projekt' && (mitArchiv || !o.archiviert)).map(o => {
+      const tasks = S.tm.tasks.filter(t => t.ordner_id === o.id), zs = zeitenVonTasks(tasks.map(t => t.id)), h = stundenSumme(zs);
+      const rechn = S.rprojekt.filter(r => r.ordner_id === o.id).map(r => S.rechnungen.find(x => x.id === r.rechnung_id)).filter(r => r && r.status !== 'storniert');
+      const umsatz = r2(rechn.reduce((a, r) => a + Number(r.netto ?? r.brutto), 0));
+      const eltern = ordnerVon(o.eltern_id);
+      return { o, info: pinfo(o.id), kunde: kundeVonOrdner(o), intern: eltern && eltern.art === 'intern', tasks, zeiten: zs, stunden: h, rechnungen: rechn, umsatz, satz: h > 0 && umsatz > 0 ? umsatz / h : null };
+    });
+  }
+  const firmaQuest = () => S.tm.quests.find(q => q.firma && !q.archiviert);
+
+  function tmHinweis() {
+    if (!S.tmOk) return '<p class="note">Die Daten aus dem Task-Manager konnten nicht geladen werden.</p>';
+    if (!firmaQuest()) return `<p class="note">Im Task-Manager gibt es noch keine Firma-Quest. Dort die Quest „Mediawo“ als Firma markieren und teilen.</p>`;
+    return '';
+  }
+
+  /* --- Projekte (Board) --- */
+  function viewProjekte() {
+    const alle = projekte(), ziel = Number(S.firma.ziel_stundensatz || 30);
+    const ohne = S.tm.zeiten.filter(z => { const t = S.tm.tasks.find(x => x.id === z.task_id); return !t || !t.ordner_id || (ordnerVon(t.ordner_id) || {}).art !== 'projekt'; });
+    $('#main').innerHTML = `
+      <div class="head"><div><h1>Projekte</h1><p class="sub">Aufgaben und Zeiten kommen aus dem Task-Manager. Status, Budget und Rechnungen pflegst du hier.</p></div>
+        <div class="btn-row"><a class="btn" href="${TM_URL}" target="_blank" rel="noopener">Task-Manager öffnen</a><button class="btn primary" data-proj-neu>Neues Projekt</button></div></div>
+      ${tmHinweis()}
+      ${alle.length ? `<div class="pipe proj">${P_STATUS.map(st => { const c = alle.filter(p => p.info.status === st); return `<div class="pcol"><h3><span>${st}</span><span class="muted">${c.length}</span></h3>
+        ${c.map(p => { const plan = Number(p.info.stunden_plan || 0), pct = plan ? Math.min(100, p.stunden / plan * 100) : 0, ueber = plan && p.stunden > plan;
+          return `<button class="pcard" data-proj="${p.o.id}"><b>${esc(p.o.name)}</b><small>${p.kunde ? esc(kundeName(p.kunde)) : 'Intern'}</small>
+            <small>${std(p.stunden)}${plan ? ' von ' + std(plan) : ''}${p.info.deadline ? ' · bis ' + kurzDatum(p.info.deadline) : ''}</small>
+            ${plan ? `<i class="pbar ${ueber ? 'ueber' : ''}"><b style="width:${pct}%"></b></i>` : ''}
+            ${p.umsatz || p.info.budget ? `<small>${p.umsatz ? eur(p.umsatz) + ' abgerechnet' : 'Budget ' + eur(p.info.budget)}${p.satz ? ` · <span class="${p.satz >= ziel ? 'ok-txt' : 'due-txt'}">${euroH(p.satz)}</span>` : ''}</small>` : ''}</button>`; }).join('')}</div>`; }).join('')}</div>`
+        : `<div class="table-wrap"><p class="empty">Noch keine Projekte. Lege hier eins an oder im Task-Manager unter Mediawo → Extern → Kunde → Projekt.<br><br><button class="btn primary" data-proj-neu>Erstes Projekt anlegen</button></p></div>`}
+      ${ohne.length ? `<p class="hint" style="margin-top:14px">${std(stundenSumme(ohne))} erfasste Zeit liegt noch in keinem Projekt. Im Task-Manager die Aufgaben einem Projekt zuordnen, dann zählt die Zeit hier mit.</p>` : ''}`;
+    $('#main').onclick = e => {
+      if (e.target.closest('[data-proj-neu]')) return projektDlg(null);
+      const c = e.target.closest('[data-proj]'); if (c) projektDlg(projekte(true).find(p => p.o.id === c.dataset.proj));
+    };
+  }
+
+  async function kundenOrdnerFuer(kundeId) {
+    const q = firmaQuest(); if (!q) throw new Error('Im Task-Manager gibt es keine Firma-Quest „Mediawo“.');
+    const ex = S.tm.ordner.find(o => o.quest_id === q.id && o.art === 'kunde' && o.kunde_id === kundeId);
+    if (ex) { if (ex.archiviert) await DB.updateOrdner(ex.id, { archiviert: false }); return ex; }
+    const extern = S.tm.ordner.find(o => o.quest_id === q.id && o.art === 'extern'); if (!extern) throw new Error('Ordner „Extern“ fehlt im Task-Manager.');
+    const k = S.kunden.find(x => x.id === kundeId);
+    const n = await DB.createOrdner({ quest_id: q.id, eltern_id: extern.id, art: 'kunde', name: kundeName(k), kunde_id: kundeId });
+    S.tm.ordner.push(n); return n;
+  }
+
+  function projektDlg(p) {
+    const neu = !p, info = p ? p.info : { status: 'Anfrage' }, ziel = Number(S.firma.ziel_stundensatz || 30);
+    const kundeRechn = p && p.kunde ? S.rechnungen.filter(r => r.typ === 'rechnung' && r.status !== 'storniert' && r.kunde_id === p.kunde.id) : [];
+    const zug = id => (S.rprojekt.find(x => x.rechnung_id === id) || {}).ordner_id;
+    const proPerson = {}; if (p) p.zeiten.forEach(z => proPerson[z.user_id] = (proPerson[z.user_id] || 0) + dauer(z));
+    openDlg(`<form id="pjf" class="dlg"><h2>${neu ? 'Neues Projekt' : esc(p.o.name)}</h2>
+      ${neu ? '' : `<p class="sub">${p.kunde ? esc(kundeName(p.kunde)) : 'Intern'} · ${std(p.stunden)} erfasst${p.satz ? ' · ' + euroH(p.satz) + ' (Ziel ' + euroH(ziel) + ')' : ''}</p>`}
+      <div class="grid2" style="margin-top:16px">
+        <label class="f span2">Projektname<input name="name" value="${esc(p ? p.o.name : '')}" required placeholder="z. B. Imagefilm 2027"></label>
+        ${neu ? `<label class="f span2">Kunde<select name="kunde"><option value="">Intern (kein Kunde)</option>${S.kunden.filter(k => k.status !== 'inaktiv').map(k => `<option value="${k.id}">${esc(kundeName(k))}</option>`).join('')}</select></label>` : ''}
+        <label class="f">Status<select name="status">${P_STATUS.map(s => `<option ${s === info.status ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+        <label class="f">Deadline<input type="date" name="deadline" value="${info.deadline || ''}"></label>
+        <label class="f">Budget / Angebotssumme in €<input name="budget" inputmode="decimal" value="${info.budget ? numIn(info.budget) : ''}" placeholder="optional"></label>
+        <label class="f">Geplante Stunden<input name="stunden_plan" inputmode="decimal" value="${info.stunden_plan ?? ''}" placeholder="für die Kapazität"></label>
+      </div>
+      ${neu ? '<p class="hint" style="margin-top:12px">Das Projekt erscheint sofort auch im Task-Manager unter Mediawo → Extern → Kunde (bzw. Intern). Dort legst du Aufgaben an und trackst Zeit.</p>' : `
+      <h3>Aufgaben</h3>
+      ${p.tasks.length ? `<div class="mini-list">${p.tasks.sort((a, b) => (!!a.erledigt_am - !!b.erledigt_am) || String(a.tag).localeCompare(b.tag)).map(t => `<div class="nodate"><span class="t">${t.erledigt_am ? '<s>' + esc(t.titel) + '</s>' : esc(t.titel)}<small>${t.tag ? kurzDatum(t.tag) : 'ohne Tag'}${t.zugewiesen_an ? ' · ' + esc(person(t.zugewiesen_an)) : ''}</small></span><b>${std(stundenSumme(S.tm.zeiten.filter(z => z.task_id === t.id)))}</b></div>`).join('')}</div>` : '<p class="hint">Noch keine Aufgaben. Im Task-Manager anlegen.</p>'}
+      ${Object.keys(proPerson).length ? `<p class="hint">Zeit pro Person: ${Object.entries(proPerson).map(([u, h]) => esc(person(u)) + ' ' + std(h)).join(' · ')}</p>` : ''}
+      <h3>Rechnungen zu diesem Projekt</h3>
+      ${p.kunde ? (kundeRechn.length ? `<div class="checks">${kundeRechn.map(r => { const z = zug(r.id); return `<label class="check"><input type="checkbox" name="r_${r.id}" ${z === p.o.id ? 'checked' : ''} ${z && z !== p.o.id ? 'disabled' : ''}> ${esc(r.nummer)} · ${dDE(r.datum)} · ${eur(r.brutto)}${z && z !== p.o.id ? ' <span class="muted">(anderes Projekt)</span>' : ''}</label>`; }).join('')}</div>` : '<p class="hint">Für diesen Kunden gibt es noch keine Rechnung.</p>') : '<p class="hint">Interne Projekte haben keine Rechnungen.</p>'}`}
+      <div class="actions spread"><div class="btn-row">${neu ? '' : '<button type="button" class="btn danger" data-pj="arch">Archivieren</button>'}</div>
+        <div class="btn-row"><button type="button" class="btn" data-x>Abbrechen</button><button class="btn primary">${neu ? 'Projekt anlegen' : 'Speichern'}</button></div></div></form>`, !neu);
+    const form = $('#pjf');
+    dlg.querySelector('[data-x]').onclick = closeDlg;
+    form.onsubmit = async e => {
+      e.preventDefault(); const fd = new FormData(form);
+      const name = String(fd.get('name') || '').trim(); if (!name) return toast('Bitte einen Projektnamen eingeben.', true);
+      const daten = { status: fd.get('status'), deadline: fd.get('deadline') || null, budget: String(fd.get('budget') || '').trim() ? r2(num(fd.get('budget'))) : null,
+        stunden_plan: String(fd.get('stunden_plan') || '').trim() ? num(fd.get('stunden_plan')) : null };
+      const knopf = form.querySelector('.primary'); knopf.disabled = true;
+      const ok = await guard(async () => {
+        let id;
+        if (neu) {
+          const q = firmaQuest(); if (!q) throw new Error('Im Task-Manager gibt es keine Firma-Quest „Mediawo“.');
+          const kid = fd.get('kunde');
+          const eltern = kid ? await kundenOrdnerFuer(kid) : S.tm.ordner.find(o => o.quest_id === q.id && o.art === 'intern');
+          if (!eltern) throw new Error('Ordner „Intern“ fehlt im Task-Manager.');
+          const o = await DB.createOrdner({ quest_id: q.id, eltern_id: eltern.id, art: 'projekt', name, kunde_id: kid || null });
+          id = o.id;
+        } else {
+          id = p.o.id;
+          if (name !== p.o.name) await DB.updateOrdner(id, { name });
+          for (const r of kundeRechn) {
+            const an = fd.has('r_' + r.id), war = zug(r.id) === id;
+            if (an !== war && !(zug(r.id) && zug(r.id) !== id)) await DB.setRechnungProjekt(r.id, an ? id : null);
+          }
+        }
+        await DB.saveProjektInfo({ ordner_id: id, ...daten });
+        await tmLaden(); return true;
+      }, neu ? 'Projekt angelegt' : 'Projekt gespeichert');
+      knopf.disabled = false;
+      if (ok) { closeDlg(); go(S.view); }
+    };
+    const arch = dlg.querySelector('[data-pj=arch]');
+    if (arch) arch.onclick = async () => {
+      if (!await confirmDlg('Projekt archivieren?', `„${esc(p.o.name)}“ verschwindet aus Board und Kapazität, auch im Task-Manager. Erfasste Zeit und Rechnungen bleiben erhalten.`, 'Archivieren', true)) return;
+      await guard(async () => { await DB.updateOrdner(p.o.id, { archiviert: true }); await tmLaden(); go(S.view); }, 'Projekt archiviert');
+    };
+  }
+
+  /* --- Zeiten (Wochenansicht) --- */
+  function viewZeiten() {
+    S.zw = S.zw || { ref: today(), person: 'alle' };
+    const von = montag(S.zw.ref), tage = [...Array(7)].map((_, i) => plusU(von, i)), bis = tage[6];
+    const zs = S.tm.zeiten.filter(z => { const d = lokalTag(z.start); return d >= von && d <= bis && (S.zw.person === 'alle' || z.user_id === S.zw.person); });
+    const zeilen = new Map();
+    zs.forEach(z => {
+      const t = S.tm.tasks.find(x => x.id === z.task_id), o = t && t.ordner_id ? ordnerVon(t.ordner_id) : null;
+      let key, label, sub;
+      if (o && o.art === 'projekt') { key = o.id; label = o.name; const k = kundeVonOrdner(o); sub = k ? kundeName(k) : 'Intern'; }
+      else if (o) { key = 'o:' + o.id; label = o.art === 'kunde' ? 'Ohne Projekt' : o.name; const k = kundeVonOrdner(o); sub = k ? kundeName(k) : (o.art === 'intern' ? 'Intern' : ''); }
+      else { key = 'ohne'; label = 'Ohne Ordner'; sub = 'im Task-Manager einsortieren'; }
+      if (!zeilen.has(key)) zeilen.set(key, { label, sub, tage: tage.map(() => 0) });
+      zeilen.get(key).tage[tage.indexOf(lokalTag(z.start))] += dauer(z);
+    });
+    const liste = [...zeilen.values()].sort((a, b) => b.tage.reduce((x, y) => x + y, 0) - a.tage.reduce((x, y) => x + y, 0));
+    const tagSum = tage.map((_, i) => liste.reduce((a, r) => a + r.tage[i], 0)), ges = tagSum.reduce((a, b) => a + b, 0);
+    const istHeute = d => d === today();
+    $('#main').innerHTML = `
+      <div class="head"><div><h1>Zeiten</h1><p class="sub">Erfasste Zeit aus dem Task-Manager, nur Mediawo.</p></div><a class="btn" href="${TM_URL}" target="_blank" rel="noopener">Task-Manager öffnen</a></div>
+      ${tmHinweis()}
+      <div class="ptool">
+        <div class="seg">${[['alle', 'Alle'], ...S.team.filter(t => t.user_id).map(t => [t.user_id, t.name])].map(([v, l]) => `<button data-zp="${v}" aria-pressed="${v === S.zw.person}">${esc(l)}</button>`).join('')}</div>
+        <div class="pnav"><button class="btn icon" data-zn="-1" aria-label="Vorige Woche">‹</button><strong>KW ${kw(von)} · ${kurzDatum(von)}–${kurzDatum(bis)}</strong><button class="btn icon" data-zn="1" aria-label="Nächste Woche">›</button>${tage.includes(today()) ? '' : '<button class="btn small" data-zh>Heute</button>'}</div>
+      </div>
+      ${liste.length ? `<div class="table-wrap"><table class="list zeiten"><thead><tr><th>Projekt</th>${tage.map((d, i) => `<th class="num ${istHeute(d) ? 'heute' : ''}">${TAG[i]} ${kurzDatum(d)}</th>`).join('')}<th class="num">Summe</th></tr></thead><tbody>
+        ${liste.map(r => `<tr><td><b>${esc(r.label)}</b>${r.sub ? `<br><span class="muted klein">${esc(r.sub)}</span>` : ''}</td>${r.tage.map((h, i) => `<td class="num ${istHeute(tage[i]) ? 'heute' : ''}">${h ? std(h) : '<span class="muted">–</span>'}</td>`).join('')}<td class="num"><b>${std(r.tage.reduce((a, b) => a + b, 0))}</b></td></tr>`).join('')}
+        </tbody><tfoot><tr><td><b>Summe</b></td>${tagSum.map((h, i) => `<td class="num ${istHeute(tage[i]) ? 'heute' : ''}">${h ? std(h) : ''}</td>`).join('')}<td class="num"><b>${std(ges)}</b></td></tr></tfoot></table></div>`
+        : '<div class="table-wrap"><p class="empty">In dieser Woche wurde keine Zeit erfasst.</p></div>'}
+      <h2 class="section">Pro Person diese Woche</h2>
+      <div class="panel">${auslastungBalken(von)}</div>`;
+    $('#main').onclick = e => {
+      const pz = e.target.closest('[data-zp]'); if (pz) { S.zw.person = pz.dataset.zp; return viewZeiten(); }
+      const n = e.target.closest('[data-zn]'); if (n) { S.zw.ref = plusU(montag(S.zw.ref), 7 * +n.dataset.zn); return viewZeiten(); }
+      if (e.target.closest('[data-zh]')) { S.zw.ref = today(); return viewZeiten(); }
+    };
+  }
+
+  /* --- Kapazität --- */
+  const verfuegbar = (t, woche) => { const k = S.kapa.find(x => x.team_id === t.id && x.woche === woche); return k ? Number(k.stunden) : Number(t.stunden_woche || 0); };
+  const erfasstWoche = (uid, woche) => stundenSumme(S.tm.zeiten.filter(z => z.user_id === uid && montag(lokalTag(z.start)) === woche));
+  function auslastungBalken(woche) {
+    const tm = S.team.filter(t => t.aktiv !== false);
+    if (!tm.length) return '<p class="hint">Kein Team angelegt.</p>';
+    return `<div class="pbars">${tm.map(t => { const v = verfuegbar(t, woche), e = t.user_id ? erfasstWoche(t.user_id, woche) : 0, pct = v ? e / v * 100 : 0;
+      return `<div><span>${esc(t.name)}</span><i><b class="${pct > 100 ? 'ueber' : ''}" style="width:${Math.min(100, pct)}%"></b></i><span class="num">${std(e)} / ${std(v)}</span></div>`; }).join('')}</div>
+      ${tm.some(t => !t.user_id) ? `<p class="hint" style="margin:10px 0 0">${tm.filter(t => !t.user_id).map(t => esc(t.name)).join(', ')} hat sich noch nicht in Mediawo OS angemeldet. Danach werden die Zeiten automatisch zugeordnet.</p>` : ''}
+      ${tm.every(t => !Number(t.stunden_woche)) ? '<p class="hint" style="margin:10px 0 0">Tipp: Unter Einstellungen → Team & Kapazität eure Wochenstunden eintragen.</p>' : ''}`;
+  }
+  function bedarfProWoche(wochen) {
+    const bedarf = wochen.map(() => 0), details = [];
+    projekte().filter(p => P_AKTIV.includes(p.info.status) && Number(p.info.stunden_plan) > 0).forEach(p => {
+      const rest = Math.max(0, Number(p.info.stunden_plan) - p.stunden); if (!rest) return;
+      const ende = p.info.deadline ? montag(p.info.deadline) : wochen[Math.min(3, wochen.length - 1)];
+      const idx = wochen.map((w, i) => w <= ende ? i : -1).filter(i => i >= 0), n = Math.max(1, idx.length);
+      (idx.length ? idx : [0]).forEach(i => bedarf[i] += rest / n);
+      details.push({ p, rest, ueberfaellig: p.info.deadline && p.info.deadline < today() });
+    });
+    return { bedarf, details };
+  }
+  function viewKapazitaet() {
+    const start = montag(today()), wochen = [...Array(6)].map((_, i) => plusU(start, 7 * i)), tm = S.team.filter(t => t.aktiv !== false);
+    const { bedarf, details } = bedarfProWoche(wochen);
+    const verf = wochen.map(w => tm.reduce((a, t) => a + verfuegbar(t, w), 0));
+    $('#main').innerHTML = `
+      <div class="head"><div><h1>Kapazität</h1><p class="sub">Verfügbare Stunden gegen den Bedarf aus laufenden Projekten (geplante Stunden minus schon erfasst, verteilt bis zur Deadline).</p></div></div>
+      ${tmHinweis()}
+      <div class="table-wrap"><table class="list kapa"><thead><tr><th></th>${wochen.map(w => `<th class="num">KW ${kw(w)}<br><span class="muted klein">${kurzDatum(w)}</span></th>`).join('')}</tr></thead><tbody>
+        ${tm.map(t => `<tr><td><b>${esc(t.name)}</b><br><span class="muted klein">verfügbar (Klick zum Ändern)</span></td>${wochen.map(w => { const ab = S.kapa.some(x => x.team_id === t.id && x.woche === w);
+          return `<td class="num"><button class="kzelle ${ab ? 'abw' : ''}" data-kapa="${t.id}|${w}" title="${ab ? 'abweichend von ' + std(Number(t.stunden_woche || 0)) : 'Standard'}">${std(verfuegbar(t, w))}</button>${w === start && t.user_id ? `<br><span class="muted klein">${std(erfasstWoche(t.user_id, w))} erfasst</span>` : ''}</td>`; }).join('')}</tr>`).join('')}
+        <tr class="summe"><td><b>Team verfügbar</b></td>${verf.map(v => `<td class="num"><b>${std(v)}</b></td>`).join('')}</tr>
+        <tr><td><b>Bedarf Projekte</b></td>${bedarf.map(b => `<td class="num">${std(b)}</td>`).join('')}</tr>
+        <tr><td><b>Auslastung</b></td>${bedarf.map((b, i) => { const pct = verf[i] ? Math.round(b / verf[i] * 100) : (b ? 999 : 0);
+          return `<td class="num"><span class="${pct > 100 ? 'due-txt' : pct >= 80 ? 'warn-txt' : 'ok-txt'}">${verf[i] ? pct + ' %' : (b ? 'keine Zeit' : '–')}</span><i class="pbar ${pct > 100 ? 'ueber' : ''}"><b style="width:${Math.min(100, pct)}%"></b></i></td>`; }).join('')}</tr>
+      </tbody></table></div>
+      <h2 class="section">Bedarf aus Projekten</h2>
+      ${details.length ? `<div class="table-wrap"><table class="list"><thead><tr><th>Projekt</th><th>Status</th><th>Deadline</th><th class="num">Geplant</th><th class="num">Erfasst</th><th class="num">Offen</th></tr></thead><tbody>
+        ${details.sort((a, b) => String(a.p.info.deadline || '9').localeCompare(b.p.info.deadline || '9')).map(d => `<tr><td><b>${esc(d.p.o.name)}</b><br><span class="muted klein">${d.p.kunde ? esc(kundeName(d.p.kunde)) : 'Intern'}</span></td><td>${esc(d.p.info.status)}</td>
+          <td class="${d.ueberfaellig ? 'due-txt' : ''}">${d.p.info.deadline ? dDE(d.p.info.deadline) : '<span class="muted">keine</span>'}</td><td class="num">${std(Number(d.p.info.stunden_plan))}</td><td class="num">${std(d.p.stunden)}</td><td class="num"><b>${std(d.rest)}</b></td></tr>`).join('')}
+        </tbody></table></div>` : '<div class="table-wrap"><p class="empty">Keine laufenden Projekte mit geplanten Stunden. Unter Projekte bei einem Projekt „Geplante Stunden“ eintragen.</p></div>'}`;
+    $('#main').onclick = e => { const k = e.target.closest('[data-kapa]'); if (k) { const [tid, w] = k.dataset.kapa.split('|'); kapaDlg(S.team.find(t => t.id === tid), w); } };
+  }
+  function kapaDlg(t, woche) {
+    const ab = S.kapa.find(x => x.team_id === t.id && x.woche === woche);
+    openDlg(`<form id="kpf" class="dlg"><h2>${esc(t.name)} · KW ${kw(woche)}</h2><p class="sub">Standard: ${std(Number(t.stunden_woche || 0))} pro Woche. Hier nur für diese Woche abweichen, z. B. Urlaub oder Prüfungen.</p>
+      <label class="f" style="margin-top:16px">Verfügbare Stunden in dieser Woche<input name="h" type="number" min="0" max="80" step="0.5" value="${ab ? Number(ab.stunden) : Number(t.stunden_woche || 0)}"></label>
+      <div class="actions spread"><div>${ab ? '<button type="button" class="btn" data-k="std">Auf Standard zurücksetzen</button>' : ''}</div><div class="btn-row"><button type="button" class="btn" data-x>Abbrechen</button><button class="btn primary">Speichern</button></div></div></form>`);
+    dlg.querySelector('[data-x]').onclick = closeDlg;
+    const fertig = async h => { await guard(async () => { await DB.saveKapazitaet(t.id, woche, h); S.kapa = await DB.listKapazitaet(); closeDlg(); viewKapazitaet(); }, 'Kapazität gespeichert'); };
+    $('#kpf').onsubmit = e => { e.preventDefault(); fertig(num(new FormData(e.target).get('h'))); };
+    const s = dlg.querySelector('[data-k=std]'); if (s) s.onclick = () => fertig(null);
+  }
+
+  /* --- Rentabilität --- */
+  function viewRentabilitaet() {
+    const ziel = Number(S.firma.ziel_stundensatz || 30), alle = projekte(true);
+    const tStart = S.tm.zeiten.length ? lokalTag(S.tm.zeiten[0].start) : today();
+    const mVon = today().slice(0, 8) + '01', zMonat = S.tm.zeiten.filter(z => lokalTag(z.start) >= mVon), hMonat = stundenSumme(zMonat), hAbr = stundenSumme(zMonat.filter(z => z.abrechenbar));
+    const umsMonat = r2(S.rechnungen.filter(r => r.datum >= mVon && r.status !== 'storniert').reduce((a, r) => a + Number(r.brutto), 0));
+    const kunden = S.kunden.map(k => {
+      const h = stundenSumme(S.tm.zeiten.filter(z => z.kunde_id === k.id));
+      const u = r2(S.rechnungen.filter(r => r.kunde_id === k.id && r.status !== 'storniert' && r.datum >= tStart).reduce((a, r) => a + Number(r.brutto), 0));
+      return { k, h, u, satz: h > 0 && u > 0 ? u / h : null };
+    }).filter(x => x.h > 0).sort((a, b) => (b.satz || 0) - (a.satz || 0));
+    const zeile = (name, sub, h, u, satz) => `<tr><td><b>${esc(name)}</b>${sub ? `<br><span class="muted klein">${esc(sub)}</span>` : ''}</td><td class="num">${std(h)}</td><td class="num">${u ? eur(u) : '<span class="muted">–</span>'}</td>
+      <td class="num"><b class="${satz == null ? '' : satz >= ziel ? 'ok-txt' : 'due-txt'}">${euroH(satz)}</b></td><td class="num">${satz == null ? '<span class="muted">noch keine Rechnung</span>' : (satz >= ziel ? '✓ ' : '✗ ') + (satz >= ziel ? '+' : '−') + euroH(Math.abs(satz - ziel))}</td></tr>`;
+    $('#main').innerHTML = `
+      <div class="head"><div><h1>Rentabilität</h1><p class="sub">Umsatz geteilt durch erfasste Stunden = euer tatsächlicher Stundenlohn. Ziel: ${euroH(ziel)} (unter Einstellungen → Team & Kapazität).</p></div></div>
+      ${tmHinweis()}
+      <div class="summary">
+        <div><span class="l">Stunden im ${MON[new Date().getMonth()]}</span><span class="v">${std(hMonat)}</span><span class="s">${hMonat ? Math.round(hAbr / hMonat * 100) : 0} % abrechenbar</span></div>
+        <div><span class="l">Rechnungsumsatz im ${MON[new Date().getMonth()]}</span><span class="v">${eur(umsMonat)}</span><span class="s">nach Rechnungsdatum</span></div>
+        <div><span class="l">Ø Stundenlohn ${MON[new Date().getMonth()]}</span><span class="v ${hMonat && umsMonat / hMonat >= ziel ? 'ok' : ''}">${hMonat ? euroH(umsMonat / hMonat) : '–'}</span><span class="s">Umsatz ÷ alle Stunden</span></div>
+        <div><span class="l">Ziel-Stundensatz</span><span class="v">${euroH(ziel)}</span><span class="s">Basis für die Bewertung</span></div>
+      </div>
+      <h2 class="section">Projekte</h2>
+      ${alle.filter(p => p.stunden > 0).length ? `<div class="table-wrap"><table class="list"><thead><tr><th>Projekt</th><th class="num">Stunden</th><th class="num">Umsatz</th><th class="num">Stundenlohn</th><th class="num">gegen Ziel</th></tr></thead><tbody>
+        ${alle.filter(p => p.stunden > 0).sort((a, b) => (b.satz || 0) - (a.satz || 0)).map(p => zeile(p.o.name, p.kunde ? kundeName(p.kunde) : 'Intern', p.stunden, p.umsatz, p.satz)).join('')}</tbody></table></div>
+        <p class="hint" style="margin-top:8px">Umsatz eines Projekts = Rechnungen, die du im Projekt angehakt hast.</p>` : '<div class="table-wrap"><p class="empty">Noch keine Projekte mit erfasster Zeit.</p></div>'}
+      <h2 class="section">Kunden</h2>
+      ${kunden.length ? `<div class="table-wrap"><table class="list"><thead><tr><th>Kunde</th><th class="num">Stunden</th><th class="num">Umsatz</th><th class="num">Stundenlohn</th><th class="num">gegen Ziel</th></tr></thead><tbody>
+        ${kunden.map(x => zeile(kundeName(x.k), '', x.h, x.u, x.satz)).join('')}</tbody></table></div>
+        <p class="hint" style="margin-top:8px">Gezählt werden Rechnungen ab Beginn der Zeiterfassung (${dDE(tStart)}), damit ältere Umsätze ohne erfasste Stunden das Bild nicht verzerren.</p>` : '<div class="table-wrap"><p class="empty">Noch keine Zeit auf Kunden erfasst. Im Task-Manager Aufgaben unter Extern → Kunde einsortieren.</p></div>'}`;
+  }
+
   /* ---------- Übersicht (Cockpit) ---------- */
   function viewStart() {
     const heute = today(), mVon = heute.slice(0, 8) + '01', mBis = monatsEnde(+heute.slice(0, 4), +heute.slice(5, 7) - 1);
@@ -1618,7 +1883,7 @@
     const konten = aktiveKonten(), saldo = konten.reduce((a, k) => a + Number(k.saldo || 0), 0);
     const faellig = S.leads.filter(leadFaellig), aktiv = S.leads.filter(l => !L_ENDE.includes(l.status));
     const ich = S.team.find(t => (t.email || '').toLowerCase() === (aktuellerNutzer || '').toLowerCase());
-    const std = new Date().getHours(), gruss = std < 11 ? 'Guten Morgen' : std < 18 ? 'Hallo' : 'Guten Abend';
+    const stunde = new Date().getHours(), gruss = stunde < 11 ? 'Guten Morgen' : stunde < 18 ? 'Hallo' : 'Guten Abend';
     const datumLang = new Date().toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
     /* Heute zu tun */
@@ -1654,6 +1919,7 @@
             ${S.vOk ? `<div class="pbars">${pStatus.map(s => { const n = S.leads.filter(l => l.status === s).length; return `<div><span>${esc(s)}</span><i><b style="width:${n / pMax * 100}%"></b></i><span class="num">${n}</span></div>`; }).join('')}</div>
             <p class="hint" style="margin:10px 0 0">${gewonnenJahr} gewonnen in ${heute.slice(0, 4)}${pipeWert ? ' · geschätzter Wert offener Leads ' + eur(pipeWert) : ''}</p>` : '<p class="hint">Vertrieb noch nicht eingerichtet (05-SQL).</p>'}
           </div>
+          ${S.tmOk && S.team.length ? `<div class="panel"><div class="chart-head"><h2>Diese Woche</h2><button class="btn link small" data-gehe="kapazitaet">Kapazität →</button></div>${auslastungBalken(montag(heute))}</div>` : ''}
           <div class="panel"><div class="chart-head"><h2>${monat} in Zahlen</h2><button class="btn link small" data-gehe="finanzen">Finanzen öffnen →</button></div>
             <div class="mbars">${[['Eingegangen', ein, 'b'], ['Fixkosten', fix, 'g'], ['Variable Ausgaben', varia, 'a']].map(([l, v, c]) => `<div><span>${l}</span><i><b class="${c}" style="width:${Math.min(100, v / Math.max(1, ein, fix + varia) * 100)}%"></b></i><span class="num">${eur(v)}</span></div>`).join('')}</div>
           </div>

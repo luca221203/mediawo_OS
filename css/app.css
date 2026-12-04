@@ -417,3 +417,19 @@ dialog .actions.spread{justify-content:space-between}
 .leistungswahl>.muted{font-size:13px;font-weight:600}
 .leistungswahl .chips{margin:0}
 .leistungswahl .chip{height:36px;font-size:13.5px;padding:0 14px}
+/* Projekte & Zeit */
+.pipe.proj{grid-auto-columns:minmax(200px,1fr)}
+.pbar{display:block;height:6px;background:var(--hover);border-radius:3px;overflow:hidden;margin:6px 0 2px}
+.pbar b,.pbars b.ueber{display:block;height:100%;background:var(--chart);border-radius:3px}
+.pbar.ueber b,.pbars b.ueber{background:var(--brand)}
+.ok-txt{color:var(--ok);font-weight:600}.warn-txt{color:var(--warn);font-weight:600}
+table.zeiten th.heute,table.zeiten td.heute{background:var(--brand-wash)}
+table.zeiten tfoot td{border-top:1px solid var(--line)}
+table.kapa tr.summe td{border-top:1px solid var(--line)}
+table.kapa td .pbar{width:70px;margin-left:auto}
+.kzelle{all:unset;cursor:pointer;padding:4px 8px;border-radius:6px;border:1px dashed transparent;font-variant-numeric:tabular-nums}
+.kzelle:hover{border-color:var(--line);background:var(--hover)}
+.kzelle:focus-visible{outline:2px solid var(--brand)}
+.kzelle.abw{border-color:var(--warn);color:var(--warn);font-weight:600}
+.checks{display:flex;flex-direction:column;gap:2px}
+.mini-list s{color:var(--muted)}

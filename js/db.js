@@ -125,6 +125,34 @@
       async saveTeam(t) {
         const q = t.id ? sb.from('team').update(t).eq('id', t.id) : sb.from('team').insert(t);
         const { data, error } = await q.select().single(); fail(error); return data;
+      },
+      async nutzerId() { const { data } = await sb.auth.getUser(); return data.user ? data.user.id : null; },
+      /* Projekte & Zeit: Daten aus dem Task-Manager (TM, Tabellen lw_*), nur Firma-Quests */
+      async listTM() {
+        const { data: quests, error } = await sb.from('lw_quests').select('id, name, firma, geteilt, owner_id, archiviert').eq('firma', true); fail(error);
+        const ids = quests.map(q => q.id);
+        if (!ids.length) return { quests, ordner: [], tasks: [], zeiten: [], profile: [] };
+        const [o, t, z, pr] = await Promise.all([
+          sb.from('lw_ordner').select('*').in('quest_id', ids),
+          sb.from('lw_tasks').select('id, quest_id, titel, tag, zugewiesen_an, kunde_id, erledigt_am, ordner_id, archiviert, created_by').in('quest_id', ids),
+          sb.from('lw_zeiten').select('id, user_id, quest_id, task_id, kunde_id, start, ende, abrechenbar, rechnung_id').in('quest_id', ids).order('start'),
+          sb.from('lw_profile').select('id, name')]);
+        [o, t, z, pr].forEach(r => fail(r.error));
+        return { quests, ordner: o.data, tasks: t.data, zeiten: z.data, profile: pr.data };
+      },
+      async createOrdner(o) { const { data, error } = await sb.from('lw_ordner').insert(o).select().single(); fail(error); return data; },
+      async updateOrdner(id, o) { const { error } = await sb.from('lw_ordner').update(o).eq('id', id); fail(error); },
+      async listProjektInfo() { const { data, error } = await sb.from('projekt_info').select('*'); fail(error); return data; },
+      async saveProjektInfo(p) { const { error } = await sb.from('projekt_info').upsert({ ...p, updated_at: new Date().toISOString() }); fail(error); },
+      async listRechnungProjekt() { const { data, error } = await sb.from('rechnung_projekt').select('*'); fail(error); return data; },
+      async setRechnungProjekt(rechnungId, ordnerId) {
+        const q = ordnerId ? sb.from('rechnung_projekt').upsert({ rechnung_id: rechnungId, ordner_id: ordnerId }) : sb.from('rechnung_projekt').delete().eq('rechnung_id', rechnungId);
+        const { error } = await q; fail(error);
+      },
+      async listKapazitaet() { const { data, error } = await sb.from('kapazitaet').select('*'); fail(error); return data; },
+      async saveKapazitaet(teamId, woche, stunden) {
+        const q = stunden == null ? sb.from('kapazitaet').delete().eq('team_id', teamId).eq('woche', woche) : sb.from('kapazitaet').upsert({ team_id: teamId, woche, stunden });
+        const { error } = await q; fail(error);
       }
     };
   }
@@ -163,7 +191,7 @@
       [-35, 'Deutsche Bahn', 'Fahrt Köln, Dreh', 'Fahrtkosten', 58.9], [-60, 'Thomann', 'Mikrofon Rode Wireless', 'Technik', 229], [-95, 'Meta', 'Werbeanzeigen', 'Werbung', 50],
       [-140, 'Druckerei', 'Visitenkarten', 'Werbung', 34.5]].map(([t, l, b, k, x]) => ({ id: uid(), datum: addDays(today, t), lieferant: l, beschreibung: b, kategorie: k, betrag: x, created_at: '' }));
     const dateien = new Map(), bankKonten = [];
-    const team = [{ id: uid(), name: 'Luca', email: 'demo@media-wo.de', stunden_woche: 25, aktiv: true }, { id: uid(), name: 'Kai', email: 'kai@media-wo.de', stunden_woche: 15, aktiv: true }];
+    const team = [{ id: uid(), name: 'Luca', email: 'demo@media-wo.de', user_id: 'u-luca', stunden_woche: 25, aktiv: true }, { id: uid(), name: 'Kai', email: 'kai@media-wo.de', user_id: 'u-kai', stunden_woche: 15, aktiv: true }];
     const leads = [
       ['Zahnarztpraxis Dr. Muster', 'Zahnarzt', 'Trier', 'ZFA (m/w/d)', 'Neu', null], ['Physio am Dom', 'Physiotherapie', 'Trier', 'Physiotherapeut/in', 'Kontaktiert', addDays(today, -1)],
       ['Pflegedienst Mosel', 'Ambulante Pflege', 'Schweich', 'Pflegefachkraft', 'Warte auf Antwort', addDays(today, 2)], ['Cabinet dentaire Lux', 'Zahnarzt', 'Grevenmacher', 'Assistante dentaire', 'Termin', today],
@@ -207,6 +235,24 @@
     zahlung(r2, addDays(today, -2), 300, 'Teilzahlung');
     make(kunden[0], addDays(today, -3), [{ bezeichnung: 'Long-Form-Video', menge: 1, einzelpreis: 250 }]);
 
+    /* Demo: Task-Manager-Daten (Quest Mediawo mit Intern/Extern, Kunden-Ordnern, Projekten, Aufgaben, Zeiten) */
+    const projektInfo = [], rechnungProjekt = [], kapa = [];
+    const tm = (() => {
+      const q = { id: 'q1', name: 'Mediawo', firma: true, geteilt: true, owner_id: 'u-luca', archiviert: false };
+      const O = (id, art, name, eltern_id, kunde_id) => ({ id, quest_id: 'q1', art, name, eltern_id, kunde_id: kunde_id || null, archiviert: false, sortierung: 0 });
+      const ordner = [O('oi', 'intern', 'Intern', null), O('oe', 'extern', 'Extern', null), O('ok1', 'kunde', kunden[0].firma, 'oe', kunden[0].id), O('ok2', 'kunde', kunden[1].firma, 'oe', kunden[1].id),
+        O('p1', 'projekt', 'Reels Q4', 'ok1', kunden[0].id), O('p2', 'projekt', 'Imagefilm', 'ok2', kunden[1].id), O('p3', 'projekt', 'Marketing', 'oi')];
+      const T = (id, titel, ordner_id, kunde_id, tagOff, done, wer) => ({ id, quest_id: 'q1', titel, tag: addDays(today, tagOff), zugewiesen_an: wer, kunde_id, erledigt_am: done ? new Date().toISOString() : null, ordner_id, archiviert: false, created_by: wer });
+      const tasks = [T('t1', 'Drehtag Reels', 'p1', kunden[0].id, -5, true, 'u-luca'), T('t2', 'Schnitt Reel 1–3', 'p1', kunden[0].id, -1, true, 'u-kai'), T('t3', 'Schnitt Reel 4–5', 'p1', kunden[0].id, 1, false, 'u-kai'),
+        T('t4', 'Rohschnitt Imagefilm', 'p2', kunden[1].id, -12, true, 'u-luca'), T('t5', 'Farbkorrektur', 'p2', kunden[1].id, 2, false, 'u-luca'), T('t6', 'Instagram-Plan Januar', 'p3', null, 0, false, 'u-luca')];
+      const zeiten = []; let n = 0;
+      const Z = (task, wer, tagOff, std, abr) => { const s0 = new Date(addDays(today, tagOff) + 'T09:00:00'); zeiten.push({ id: 'z' + (n++), user_id: wer, quest_id: 'q1', task_id: task.id, kunde_id: task.kunde_id, start: s0.toISOString(), ende: new Date(s0.getTime() + std * 3600e3).toISOString(), abrechenbar: abr, rechnung_id: null }); };
+      Z(tasks[0], 'u-luca', -5, 6, true); Z(tasks[0], 'u-kai', -5, 6, true); Z(tasks[1], 'u-kai', -2, 4, true); Z(tasks[1], 'u-kai', -1, 3.5, true);
+      Z(tasks[3], 'u-luca', -14, 5, true); Z(tasks[3], 'u-luca', -12, 7, true); Z(tasks[3], 'u-luca', -10, 4, true); Z(tasks[4], 'u-luca', -3, 3, true);
+      Z(tasks[5], 'u-luca', 0, 1.5, false); Z(tasks[5], 'u-luca', -2, 2, false);
+      projektInfo.push({ ordner_id: 'p1', status: 'In Arbeit', budget: 650, stunden_plan: 30, deadline: addDays(today, 10) }, { ordner_id: 'p2', status: 'Abnahme', budget: 600, stunden_plan: 20, deadline: addDays(today, 3) });
+      return { quests: [q], ordner, tasks, zeiten, profile: [{ id: 'u-luca', name: 'wunderlich' }, { id: 'u-kai', name: 'olbrich' }] };
+    })();
     const wait = v => new Promise(res => setTimeout(() => res(structuredClone(v)), 60));
     return {
       demo: true,
@@ -291,7 +337,17 @@
       },
       async deleteLead(id) { leads.splice(leads.findIndex(x => x.id === id), 1); return wait(null); },
       async listTeam() { return wait(team); },
-      async saveTeam(t) { Object.assign(team.find(x => x.id === t.id), t); return wait(t); }
+      async saveTeam(t) { Object.assign(team.find(x => x.id === t.id), t); return wait(t); },
+      async nutzerId() { return 'u-luca'; },
+      async listTM() { return wait(tm); },
+      async createOrdner(o) { const n = { ...o, id: uid(), archiviert: false, created_at: new Date().toISOString() }; tm.ordner.push(n); return wait(n); },
+      async updateOrdner(id, o) { Object.assign(tm.ordner.find(x => x.id === id), o); return wait(null); },
+      async listProjektInfo() { return wait(projektInfo); },
+      async saveProjektInfo(p) { const i = projektInfo.findIndex(x => x.ordner_id === p.ordner_id); if (i < 0) projektInfo.push({ ...p }); else Object.assign(projektInfo[i], p); return wait(null); },
+      async listRechnungProjekt() { return wait(rechnungProjekt); },
+      async setRechnungProjekt(rid, oid) { const i = rechnungProjekt.findIndex(x => x.rechnung_id === rid); if (i >= 0) rechnungProjekt.splice(i, 1); if (oid) rechnungProjekt.push({ rechnung_id: rid, ordner_id: oid }); return wait(null); },
+      async listKapazitaet() { return wait(kapa); },
+      async saveKapazitaet(team_id, woche, stunden) { const i = kapa.findIndex(x => x.team_id === team_id && x.woche === woche); if (i >= 0) kapa.splice(i, 1); if (stunden != null) kapa.push({ team_id, woche, stunden }); return wait(null); }
     };
   }
 
