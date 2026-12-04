@@ -433,3 +433,5 @@ table.kapa td .pbar{width:70px;margin-left:auto}
 .kzelle.abw{border-color:var(--warn);color:var(--warn);font-weight:600}
 .checks{display:flex;flex-direction:column;gap:2px}
 .mini-list s{color:var(--muted)}
+@media (min-width:821px){.leistungswahl{display:none}}
+#navVertrieb{display:contents}

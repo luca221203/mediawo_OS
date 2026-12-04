@@ -283,7 +283,9 @@
   /* ---------- Navigation ---------- */
   $('#nav').onclick = e => {
     const t = e.target.closest('[data-ordner-toggle]'); if (t) { const o = t.closest('.nav-ordner'); return ordnerSetzen(t.dataset.ordnerToggle, !o.classList.contains('offen')); }
-    const b = e.target.closest('button[data-view]'); if (b) go(b.dataset.view);
+    const b = e.target.closest('button[data-view]'); if (!b) return;
+    if (b.dataset.leistung) leistungWaehlen(b.dataset.leistung);
+    go(b.dataset.view);
   };
   /* Ordner in der Navigation: auf/zu, wird pro Browser gemerkt */
   function ordnerSetzen(key, offen, still) {
@@ -297,6 +299,7 @@
     S.view = v;
     if (v === 'einstellungen') v = S.view = 'e_firma';
     $$('#nav button[data-view]').forEach(b => { if (b.dataset.view === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+    $$('#nav button[data-leistung]').forEach(b => { if (v === 'leads' && S.lf && b.dataset.leistung === S.lf.leistung) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     const aktivOrdner = $(`#nav [data-view="${v}"]`)?.closest('.nav-ordner'); if (aktivOrdner) ordnerSetzen(aktivOrdner.dataset.ordner, true, true);
     const ue = S.rechnungen.filter(r => status(r) === 'ueberfaellig').length;
     const c = $('#navOverdue'); c.hidden = !ue; c.textContent = ue;
@@ -1485,7 +1488,16 @@
     const r = await guard(() => DB.saveLead(d), msg); if (!r) return null;
     S.leads = await DB.listLeads(); leadZaehler(); return r;
   }
-  function leadZaehler() { const c = $('#navLeads'); if (!c) return; const n = S.leads.filter(leadFaellig).length; c.hidden = !n; c.textContent = n; }
+  /* Vertrieb in der Navigation: ein Eintrag pro Leistung, Zahl = heute fällig */
+  function leadZaehler() {
+    const box = $('#navVertrieb'); if (!box) return;
+    lfInit();
+    const knopf = (wert, label) => { const n = S.leads.filter(l => (wert === 'alle' || l.leistung === wert) && leadFaellig(l)).length;
+      return `<button data-view="leads" data-leistung="${esc(wert)}" ${S.view === 'leads' && S.lf.leistung === wert ? 'aria-current="page"' : ''}>${esc(label)} <span class="count" ${n ? '' : 'hidden'}>${n || ''}</span></button>`; };
+    box.innerHTML = leistungen().map(x => knopf(x, x)).join('') + knopf('alle', 'Alle Leads');
+  }
+  function lfInit() { if (!S.lf) { let gemerkt = null; try { gemerkt = localStorage.getItem('mw-leistung'); } catch (e) { } S.lf = { q: '', status: '', branche: '', land: '', ansicht: 'liste', leistung: gemerkt || 'Social Recruiting' }; } }
+  function leistungWaehlen(x) { lfInit(); if (S.lf.leistung !== x) { S.lf.leistung = x; S.lf.branche = ''; S.lf.status = ''; } try { localStorage.setItem('mw-leistung', x); } catch (e) { } }
 
   function viewLeads() {
     if (!S.vOk) {
@@ -1493,12 +1505,12 @@
         <p class="note">Der Vertrieb ist noch nicht eingerichtet. Bitte einmal <b>05_vertrieb_team.sql</b> im Supabase SQL Editor ausführen. Dabei werden auch die 45 Leads aus dem alten Lead-Tool übernommen.</p>`;
       return;
     }
-    if (!S.lf) { let gemerkt = null; try { gemerkt = localStorage.getItem('mw-leistung'); } catch (e) { } S.lf = { q: '', status: '', branche: '', land: '', ansicht: 'liste', leistung: gemerkt || 'Social Recruiting' }; }
+    lfInit();
     const f = S.lf, LL = leadsDerLeistung(), n = s => LL.filter(l => l.status === s).length, faellig = LL.filter(leadFaellig);
     const branchenHier = [...new Set(LL.map(l => l.branche).filter(Boolean))].sort();
     const opt = (arr, cur, erst) => `<option value="">${erst}</option>` + arr.map(x => `<option ${x === cur ? 'selected' : ''}>${esc(x)}</option>`).join('');
     $('#main').innerHTML = `
-      <div class="head"><div><h1>Leads</h1><p class="sub">Akquise, Nachfassen und Pipeline. Heute Fälliges steht oben.</p></div>
+      <div class="head"><div><h1>${f.leistung === 'alle' ? 'Alle Leads' : esc(f.leistung)}</h1><p class="sub">${f.leistung === 'alle' ? 'Leads aller Leistungen.' : 'Leads für ' + esc(f.leistung) + '.'} Heute Fälliges steht oben.</p></div>
         <button class="btn primary" data-lead-neu>Neuer Lead</button></div>
       <div class="leistungswahl"><span class="muted">Vertrieb für</span>
         <div class="chips">${leistungen().map(x => { const c = S.leads.filter(l => l.leistung === x && !L_ENDE.includes(l.status)).length; return `<button class="chip" data-lleistung="${esc(x)}" aria-pressed="${x === f.leistung}">${esc(x)}${c ? ` · ${c}` : ''}</button>`; }).join('')}
@@ -1523,7 +1535,7 @@
     ['#lQ', '#lStatus', '#lBranche', '#lLand'].forEach(s => $(s).addEventListener('input', filt));
     $('#main').onclick = e => {
       const a = e.target.closest('[data-lansicht]'); if (a) { f.ansicht = a.dataset.lansicht; return viewLeads(); }
-      const lw = e.target.closest('[data-lleistung]'); if (lw) { f.leistung = lw.dataset.lleistung; f.branche = ''; f.status = ''; try { localStorage.setItem('mw-leistung', f.leistung); } catch (e2) { } return viewLeads(); }
+      const lw = e.target.closest('[data-lleistung]'); if (lw) { leistungWaehlen(lw.dataset.lleistung); return go('leads'); }
       if (e.target.closest('[data-lead-neu]')) return leadDlg(null);
       const o = e.target.closest('[data-lead]'); if (o) return leadDlg(S.leads.find(l => l.id === o.dataset.lead));
       const c = e.target.closest('[data-copy]');
